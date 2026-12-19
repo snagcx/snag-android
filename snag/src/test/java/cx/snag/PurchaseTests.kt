@@ -1,0 +1,167 @@
+package cx.snag
+
+import cx.snag.internal.PurchaseReporter
+import cx.snag.internal.PurchaseSource
+import cx.snag.internal.StorePurchase
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+
+class PurchaseTests {
+    private var env: TestEnv? = null
+    private val TOKEN = "6f1c2a0e-4b7d-5c3e-9a1f-0d2e3c4b5a69"
+
+    private class FakeSource(vararg initial: StorePurchase) : PurchaseSource {
+        val items = CopyOnWriteArrayList(initial.toList())
+        val queries = AtomicInteger()
+        override suspend fun purchases(): List<StorePurchase> { queries.incrementAndGet(); return items.toList() }
+    }
+
+    private fun sub(token: String, product: String = "stillwater.annual", order: String? = "GPA.1234-5678-9012-34567", purchased: Boolean = true) =
+        StorePurchase(token, product, order, purchased)
+
+    private fun env(source: PurchaseSource?, options: SnagOptions = SnagOptions(flushIntervalSeconds = 3600)): TestEnv {
+        val e = TestEnv(options = options).also { env = it }
+        e.core.purchases.source = source
+        return e
+    }
+
+    private fun TestEnv.posts() = api.calls("POST /v1/sdk/purchases")
+
+    @After fun tearDown() { env?.close(); Snag.purchaseHandler = null }
+
+    @Test fun appAccountTokenIsDecodedAndExposed() {
+        val e = env(null)
+        assertNull(Snag.appAccountToken)
+        e.api.enqueue("POST /v1/sdk/session", e.api.session(appAccountToken = TOKEN))
+        block { e.core.openSession() }
+        assertEquals(TOKEN, e.core.session.user!!.appAccountToken)
+        assertEquals(TOKEN, Snag.appAccountToken)
+        // A traits update whose response omits the token keeps it.
+        e.api.enqueue("PATCH /v1/sdk/user", e.api.json(200, """{"id":"eu_1","anonymous":true,"name":"Ana"}"""))
+        block { e.core.session.setTraits(SnagTraits(name = "Ana")) }
+        assertEquals(TOKEN, Snag.appAccountToken)
+        // Empty string decodes as null.
+        e.api.enqueue("POST /v1/sdk/identify", e.api.json(200, """{"token":"t","user":{"id":"eu_2","user_id":"u","app_account_token":""}}"""))
+        block { e.core.session.identify("u", null, null) }
+        assertNull(Snag.appAccountToken)
+    }
+
+    @Test fun sessionStartPostsEachPurchasedItemOnce() {
+        val src = FakeSource(sub("tok_a"), sub("tok_b", product = "coins_100", order = null), sub("tok_pending", purchased = false))
+        val e = env(src)
+        block { e.core.openSession() }
+        eventually { assertEquals(2, e.posts().size) }
+        val a = e.posts().first { it.json!!["purchase_token"]!!.jsonPrimitive.content == "tok_a" }.json!!
+        assertEquals("google_play", a["store"]!!.jsonPrimitive.content)
+        assertEquals("stillwater.annual", a["product_id"]!!.jsonPrimitive.content)
+        assertEquals("GPA.1234-5678-9012-34567", a["order_id"]!!.jsonPrimitive.content)
+        val b = e.posts().first { it.json!!["purchase_token"]!!.jsonPrimitive.content == "tok_b" }
+        assertFalse(b.json!!.containsKey("order_id"))
+        assertEquals("coins_100", b.json!!["product_id"]!!.jsonPrimitive.content)
+        assertEquals("tok_1", b.token)
+        assertTrue(e.posts().none { it.body.contains("tok_pending") })
+        // Later syncs (manual, identify of the same user) don't re-post.
+        block { e.core.syncPurchases() }
+        block { e.core.syncPurchases() }
+        assertEquals(2, e.posts().size)
+        // A pending purchase that completes is reported on the next sync.
+        src.items[2] = sub("tok_pending")
+        block { e.core.syncPurchases() }
+        assertEquals(3, e.posts().size)
+    }
+
+    @Test fun dedupePersistsAcrossRestarts() {
+        val src = FakeSource(sub("tok_a"))
+        val e = env(src)
+        block { e.core.openSession() }
+        eventually { assertEquals(1, e.posts().size) }
+        e.core.shutdown()
+        val again = e.make(SnagOptions(flushIntervalSeconds = 3600))
+        again.purchases.source = src
+        block { again.openSession() }
+        eventually { assertTrue(src.queries.get() >= 2) }
+        block { again.syncPurchases() }
+        assertEquals(1, e.posts().size)
+        again.shutdown()
+    }
+
+    @Test fun userSwitchRepostsForTheNewUser() {
+        val src = FakeSource(sub("tok_a"))
+        val e = env(src)
+        block { e.core.openSession() }
+        eventually { assertEquals(1, e.posts().size) }
+        // Switching users: reset opens a new anonymous session, then identify returns a different Snag user.
+        e.api.enqueue("POST /v1/sdk/session", e.api.session(euId = "eu_anon2"))
+        e.api.enqueue("POST /v1/sdk/identify", e.api.session(identified = true, userId = "usr_2", euId = "eu_2"))
+        block { e.core.identify("usr_1", null, null) } // first identify is still eu_1 (default) → no new post
+        block { e.core.identify("usr_2", null, null) }
+        eventually { assertEquals(2, e.posts().size) }
+        assertEquals("tok_a", e.posts().last().json!!["purchase_token"]!!.jsonPrimitive.content)
+        assertTrue(e.core.purchases.reported().containsAll(listOf("eu_1:tok_a", "eu_2:tok_a")))
+    }
+
+    @Test fun clientErrorsAreNotRetriedServerErrorsAre() {
+        val src = FakeSource(sub("tok_bad"), sub("tok_ok"))
+        val e = env(src, SnagOptions(flushIntervalSeconds = 3600, observePurchases = false))
+        block { e.core.openSession() }
+        assertEquals(0, e.posts().size) // observePurchases = false: no automatic sync
+        e.api.enqueue("POST /v1/sdk/purchases", e.api.error(400, "wrong_app"), e.api.error(503, "unavailable"))
+        block { e.core.syncPurchases() }
+        assertEquals(2, e.posts().size)
+        assertEquals(listOf("eu_1:tok_bad"), e.core.purchases.reported())
+        // Next sync: the 4xx one isn't sent again, the 5xx one is.
+        block { e.core.syncPurchases() }
+        assertEquals(3, e.posts().size)
+        assertEquals("tok_ok", e.posts().last().json!!["purchase_token"]!!.jsonPrimitive.content)
+        assertEquals(listOf("eu_1:tok_bad", "eu_1:tok_ok"), e.core.purchases.reported())
+        block { e.core.syncPurchases() }
+        assertEquals(3, e.posts().size)
+    }
+
+    @Test fun networkFailureAndBrokenSourceAreSilent() {
+        val e = env(PurchaseSource { throw IllegalStateException("Play went away") })
+        block { e.core.openSession() }
+        block { e.core.syncPurchases() } // doesn't throw
+        assertEquals(0, e.posts().size)
+        e.core.purchases.source = FakeSource(sub("tok_a"))
+        e.api.server.shutdown()
+        block { e.core.syncPurchases() } // network error: logged, not marked
+        assertTrue(e.core.purchases.reported().isEmpty())
+    }
+
+    @Test fun reportedKeysAreCapped() {
+        val items = (1..PurchaseReporter.MAX_KEYS + 5).map { sub("t$it") }
+        val e = env(FakeSource(*items.toTypedArray()), SnagOptions(flushIntervalSeconds = 3600, observePurchases = false))
+        block { e.core.openSession() }
+        block { e.core.syncPurchases() }
+        val keys = e.core.purchases.reported()
+        assertEquals(PurchaseReporter.MAX_KEYS, keys.size)
+        assertEquals("eu_1:t6", keys.first())
+        assertEquals("eu_1:t${PurchaseReporter.MAX_KEYS + 5}", keys.last())
+    }
+
+    @Test fun redeemDefaultsObfuscatedAccountIdToTokenAndSyncs() {
+        val src = FakeSource()
+        val e = env(src)
+        e.api.enqueue("POST /v1/sdk/session", e.api.session(appAccountToken = TOKEN))
+        block { e.core.openSession() }
+        eventually { assertEquals(1, src.queries.get()) }
+        val offer = SnagOffer.from(SnagJson.parseToJsonElement("""{"offer_id":"off_1","product_id":"stillwater.annual"}""") as kotlinx.serialization.json.JsonObject)
+        val handed = CopyOnWriteArrayList<SnagOfferPurchase>()
+        Snag.purchaseHandler = { p -> handed += p; src.items += sub("tok_new"); true }
+        assertTrue(block { Snag.redeem(null, offer) })
+        assertEquals(TOKEN, handed.single().obfuscatedAccountId)
+        eventually { assertEquals(1, e.posts().size) }
+        assertEquals("tok_new", e.posts().single().json!!["purchase_token"]!!.jsonPrimitive.content)
+        // An explicit id wins.
+        assertTrue(block { Snag.redeem(null, offer, "acct_custom") })
+        assertEquals("acct_custom", handed.last().obfuscatedAccountId)
+    }
+}

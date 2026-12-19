@@ -1,0 +1,338 @@
+package cx.snag
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
+import cx.snag.internal.DeviceInfo
+import cx.snag.internal.KeystoreSecretStore
+import cx.snag.internal.Log
+import cx.snag.internal.PrefsStore
+import cx.snag.internal.SnagCore
+import cx.snag.ui.ActivityTracker
+import cx.snag.ui.OverlayPresenter
+import cx.snag.ui.SnagActivity
+import cx.snag.ui.SnagNotifications
+import kotlinx.coroutines.launch
+import java.io.File
+
+/**
+ * In-app support and engagement for Android subscription apps.
+ *
+ * ```
+ * Snag.configure(this, "pk_live_…")
+ * Snag.identify(user.id, userHash = user.snagHash, traits = SnagTraits(email = user.email))
+ * Snag.track("session_completed", mapOf("minutes" to 10))
+ * Snag.presentMessenger(activity)
+ * ```
+ */
+@SuppressLint("StaticFieldLeak")
+object Snag {
+    const val SDK_VERSION: String = BuildConfig.SDK_VERSION
+
+    @Volatile internal var core: SnagCore? = null
+    private var app: Context? = null
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private var lifecycleObserver: DefaultLifecycleObserver? = null
+
+    val isConfigured: Boolean get() = core != null
+
+    /** Call once from Application.onCreate with your public SDK key (Settings → SDK keys). */
+    @JvmStatic @JvmOverloads
+    fun configure(context: Context, appKey: String, options: SnagOptions = SnagOptions()) {
+        if (!appKey.startsWith("pk_")) {
+            Log.e { "Snag.configure needs a public key (pk_…). Never ship a secret key (sk_…) in an app." }
+            return
+        }
+        Log.level = options.logLevel
+        val ctx = context.applicationContext
+        app = ctx
+        core?.shutdown()
+        val c = SnagCore(appKey, options, PrefsStore(ctx), KeystoreSecretStore(ctx), File(ctx.filesDir, "snag"),
+            { deviceId -> DeviceInfo.collect(ctx, deviceId) }, { r -> if (Looper.myLooper() == Looper.getMainLooper()) r.run() else mainHandler.post(r) },
+            appVersion = DeviceInfo.appVersionName(ctx))
+        c.openUrl = { url -> ActivityTracker.openUrl(ctx, url) }
+        c.showMessenger = { id, startNew -> presentMessenger(null, id, startNew) }
+        c.showReferrals = { presentReferrals(null) }
+        if (PlayInstallReferrer.available) c.referrals.installReferrer = PlayInstallReferrer(ctx)
+        c.inApp.presenter = OverlayPresenter
+        if (PlayBilling.available) c.purchases.source = PlayPurchaseSource(ctx)
+        core = c
+        (ctx as? Application)?.let { ActivityTracker.install(it) }
+        (context as? Activity)?.let { ActivityTracker.seed(it) }
+        c.start()
+        releaseHeldAttribution(c)
+        mainHandler.post {
+            lifecycleObserver?.let { ProcessLifecycleOwner.get().lifecycle.removeObserver(it) }
+            val obs = object : DefaultLifecycleObserver {
+                override fun onStart(owner: LifecycleOwner) { core?.onForeground() }
+                override fun onStop(owner: LifecycleOwner) { core?.onBackground() }
+            }
+            lifecycleObserver = obs
+            ProcessLifecycleOwner.get().lifecycle.addObserver(obs)
+        }
+    }
+
+    private fun <T> run(callback: ((Result<T>) -> Unit)?, block: suspend SnagCore.() -> T) {
+        val c = core ?: run { Log.e { "Snag isn't configured" }; callback?.invoke(Result.failure(SnagError.NotConfigured())); return }
+        c.scope.launch {
+            val r = runCatching { c.block() }
+            r.exceptionOrNull()?.let { Log.w { it.message ?: "Snag call failed" } }
+            callback?.let { cb -> c.main { cb(r) } }
+        }
+    }
+
+    // --- identity ---------------------------------------------------------------------------------------------
+
+    /** Link this device to your user. `userHash` = HMAC-SHA256(identity secret, userId), computed on your server. */
+    @JvmStatic @JvmOverloads
+    fun identify(userId: String, userHash: String? = null, traits: SnagTraits? = null, completion: ((Result<SnagUser>) -> Unit)? = null) =
+        run(completion) { identify(userId, userHash, traits) }
+
+    @JvmStatic @JvmOverloads
+    fun setTraits(traits: SnagTraits, completion: ((Result<SnagUser>) -> Unit)? = null) = run(completion) { session.setTraits(traits) }
+
+    @JvmStatic @JvmOverloads
+    fun setAttributes(attributes: Map<String, Any?>, completion: ((Result<SnagUser>) -> Unit)? = null) =
+        setTraits(SnagTraits(attributes = attributes), completion)
+
+    /** Sign out: flushes events, unregisters push for this user and starts a fresh anonymous session. */
+    @JvmStatic @JvmOverloads
+    fun logout(completion: ((Result<Unit>) -> Unit)? = null) = run(completion) { logout() }
+
+    /** Erase this user's data in Snag (GDPR), then start a fresh anonymous session. */
+    @JvmStatic @JvmOverloads
+    fun deleteUser(completion: ((Result<Unit>) -> Unit)? = null) = run(completion) { deleteUser() }
+
+    val currentUser: SnagUser? get() = core?.session?.user
+
+    /**
+     * Stable per-user id for Google Play: pass it to `BillingFlowParams.Builder.setObfuscatedAccountId(...)` so Snag
+     * links the purchase to this user. Null until a session has been opened.
+     */
+    @JvmStatic val appAccountToken: String? get() = core?.session?.user?.appAccountToken
+    @JvmStatic var onUserChange: ((SnagUser) -> Unit)? = null
+
+    // --- events -----------------------------------------------------------------------------------------------
+
+    @JvmStatic @JvmOverloads
+    fun track(name: String, properties: Map<String, Any?> = emptyMap()) {
+        core?.track(name, properties) ?: Log.e { "Snag isn't configured; dropped event $name" }
+    }
+
+    @JvmStatic @JvmOverloads
+    fun flush(completion: ((Result<Boolean>) -> Unit)? = null) = run(completion) { queue.flush() }
+
+    // --- attribution ------------------------------------------------------------------------------------------
+
+    /** Payloads passed to [setAttribution] before [configure], by provider (latest wins). */
+    private val heldAttribution = LinkedHashMap<SnagAttributionProvider, Map<*, *>>()
+
+    /**
+     * Tells Snag which ad network brought this user, as decided by your attribution provider: pass AppsFlyer's
+     * `onConversionDataSuccess` map, Adjust's attribution fields, Branch's session params, or your own
+     * ([SnagAttributionProvider.CUSTOM]: `network`, `campaign_id`, `campaign_name`, …). The dashboard's channel report
+     * uses it.
+     *
+     * Safe to call on every launch (AppsFlyer and Adjust call back each time): each distinct payload is sent once per
+     * install. Sending happens in the background once there's a session; network and server errors are retried on a
+     * later session start. Values that aren't JSON (dates, objects) are sent as strings; a payload over 16 KB encoded
+     * is dropped with a warning. Never throws. May be called before [configure]: it's sent once the SDK starts.
+     */
+    @JvmStatic
+    fun setAttribution(data: Map<String, Any?>, provider: SnagAttributionProvider) {
+        try {
+            val c = core
+            if (c != null) { c.setAttribution(provider, data); return }
+            synchronized(heldAttribution) { heldAttribution[provider] = LinkedHashMap(data) }
+            Log.i { "Snag isn't configured yet; the ${provider.wireValue} attribution will be sent once it is" }
+        } catch (e: Throwable) {
+            Log.w { "Snag.setAttribution failed (ignored): ${e.javaClass.simpleName}: ${e.message}" }
+        }
+    }
+
+    internal fun releaseHeldAttribution(c: SnagCore) {
+        val held = synchronized(heldAttribution) { heldAttribution.toMap().also { heldAttribution.clear() } }
+        held.forEach { (provider, data) -> c.setAttribution(provider, data) }
+    }
+
+    // --- product analytics ------------------------------------------------------------------------------------
+    // Screens, onboarding and paywalls (event names and properties: backend docs/PRODUCT_ANALYTICS.md). Each call is
+    // a track() with a fixed name, so these events also work in segments and workflow triggers.
+
+    /** Records a screen view (`screen_viewed`). */
+    @JvmStatic @JvmOverloads
+    fun screen(name: String, properties: Map<String, Any?> = emptyMap()) {
+        core?.screen(name, properties) ?: Log.e { "Snag isn't configured; dropped screen $name" }
+    }
+
+    /** Records reaching an onboarding step (`onboarding_step`). `index` orders the steps in reports (1 = first). */
+    @JvmStatic
+    fun onboardingStep(step: String, index: Int) {
+        core?.onboardingStep(step, index) ?: Log.e { "Snag isn't configured; dropped onboarding step $step" }
+    }
+
+    /** Records finishing onboarding (`onboarding_completed`). The funnel's "onboarding done" step. */
+    @JvmStatic
+    fun onboardingCompleted() {
+        core?.onboardingCompleted() ?: Log.e { "Snag isn't configured; dropped onboarding_completed" }
+    }
+
+    /** Records a paywall being shown (`paywall_viewed`). `paywall` names the design, `placement` where it was shown. */
+    @JvmStatic @JvmOverloads
+    fun paywallViewed(paywall: String, placement: String? = null) {
+        core?.paywallViewed(paywall, placement) ?: Log.e { "Snag isn't configured; dropped paywall_viewed" }
+    }
+
+    /** Records a paywall closing (`paywall_closed`), with the seconds since [paywallViewed] for the same paywall. */
+    @JvmStatic @JvmOverloads
+    fun paywallClosed(paywall: String, outcome: SnagPaywallOutcome, productId: String? = null, placement: String? = null) {
+        core?.paywallClosed(paywall, outcome, productId, placement) ?: Log.e { "Snag isn't configured; dropped paywall_closed" }
+    }
+
+    /** Records a successful "Restore purchases" (`purchase_restored`). Purchases themselves come from Google Play. */
+    @JvmStatic @JvmOverloads
+    fun purchaseRestored(productId: String? = null) {
+        core?.purchaseRestored(productId) ?: Log.e { "Snag isn't configured; dropped purchase_restored" }
+    }
+
+    // --- push -------------------------------------------------------------------------------------------------
+
+    /** Pass the FCM registration token (FirebaseMessagingService.onNewToken, and once at startup). */
+    @JvmStatic
+    fun setPushToken(token: String) { core?.setPushToken(token) ?: Log.e { "Snag isn't configured" } }
+
+    @JvmStatic fun isSnagNotification(data: Map<String, String>): Boolean = data.containsKey("snag")
+
+    /**
+     * Call from FirebaseMessagingService.onMessageReceived. Shows the notification while the app is open (the system
+     * shows it in the background). Returns false for notifications that aren't Snag's.
+     */
+    @JvmStatic @JvmOverloads
+    fun handleRemoteMessage(context: Context, data: Map<String, String>, title: String?, body: String?, imageUrl: String? = null): Boolean {
+        if (!isSnagNotification(data)) return false
+        SnagNotifications.show(context, data["snag"]!!, title, body, imageUrl)
+        return true
+    }
+
+    /** Call when a notification is tapped (with the launch intent). Returns true if it was Snag's. */
+    @JvmStatic
+    fun handleNotificationIntent(intent: Intent?): Boolean {
+        val raw = intent?.getStringExtra("snag") ?: return false
+        intent.removeExtra("snag")
+        return handleNotification(mapOf("snag" to raw))
+    }
+
+    /** Report an opened notification and route it (messenger for replies, deep link, or onNotificationOpened). */
+    @JvmStatic
+    fun handleNotification(data: Map<String, String>): Boolean {
+        val n = SnagNotifications.parse(data["snag"] ?: return false) ?: return false
+        core?.handleNotification(n)
+        return true
+    }
+
+    @JvmStatic var onNotificationOpened: ((SnagNotification) -> Unit)? = null
+    @JvmStatic var opensMessengerForReplies: Boolean = true
+
+    // --- messenger --------------------------------------------------------------------------------------------
+
+    val unreadCount: Int get() = core?.unread ?: 0
+    @JvmStatic var onUnreadCountChange: ((Int) -> Unit)? = null
+    @JvmStatic var theme: SnagTheme = SnagTheme()
+
+    @JvmStatic @JvmOverloads
+    fun presentMessenger(context: Context? = null, conversationId: String? = null, startNewConversation: Boolean = false) =
+        launch(context, SnagActivity.messenger(conversationId, startNewConversation))
+
+    @JvmStatic @JvmOverloads
+    fun presentHelpCenter(context: Context? = null) = launch(context, SnagActivity.help())
+
+    @JvmStatic @JvmOverloads
+    fun presentArticle(id: String, context: Context? = null) = launch(context, SnagActivity.article(id))
+
+    private fun launch(context: Context?, route: Intent.() -> Unit) {
+        val base = context ?: ActivityTracker.current ?: app ?: return Log.e { "Snag isn't configured" }
+        val i = Intent(base, SnagActivity::class.java).apply(route)
+        if (base !is Activity) i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        base.startActivity(i)
+    }
+
+    // --- in-app messages --------------------------------------------------------------------------------------
+
+    @JvmStatic var inAppMessagesPaused: Boolean = false
+        set(value) { field = value; if (!value) core?.inApp?.showNext() }
+    @JvmStatic var shouldShowInAppMessage: ((SnagInAppMessage) -> Boolean)? = null
+    /** Return true if you handled the link; otherwise Snag opens it. */
+    @JvmStatic var onDeepLink: ((String) -> Boolean)? = null
+    /** Open your paywall for the dashboard's placement (Superwall, RevenueCat Paywalls, your own). */
+    @JvmStatic var onPaywallRequested: ((String?) -> Unit)? = null
+
+    @JvmStatic fun checkForInAppMessages() { core?.let { c -> c.scope.launch { c.inApp.refresh() } } }
+
+    // --- referrals --------------------------------------------------------------------------------------------
+
+    /** Referral links, invite codes and rewards (backend docs/REFERRALS.md). */
+    @JvmStatic val referrals: SnagReferrals get() = SnagReferrals
+
+    internal fun presentReferrals(context: Context?) = launch(context, SnagActivity.referrals())
+
+    // --- retention --------------------------------------------------------------------------------------------
+
+    /** Cancel-intent flow for your "Cancel subscription" button. */
+    @JvmStatic @JvmOverloads
+    fun presentCancelFlow(context: Context? = null, completion: ((SnagCancelFlowResult) -> Unit)? = null) {
+        if (core == null) { completion?.invoke(SnagCancelFlowResult.DISMISSED); return }
+        SnagActivity.cancelCompletion = completion
+        launch(context, SnagActivity.cancelFlow())
+    }
+
+    /**
+     * Report this user's current Google Play purchases to Snag now (already-reported ones are skipped). Snag also does
+     * this after every session start and identify unless [SnagOptions.observePurchases] is off. Failures are only logged.
+     */
+    @JvmStatic @JvmOverloads
+    fun syncPurchases(completion: ((Result<Unit>) -> Unit)? = null) = run(completion) { syncPurchases() }
+
+    /** Buy through your own stack (RevenueCat, …). Return true when the purchase completed. */
+    @JvmStatic var purchaseHandler: (suspend (SnagOfferPurchase) -> Boolean)? = null
+
+    /**
+     * Redeem an offer by id or key: Google Play Billing by default, or [purchaseHandler]. Result: bought or not.
+     * `obfuscatedAccountId` defaults to [appAccountToken].
+     */
+    @JvmStatic @JvmOverloads
+    fun redeemOffer(activity: Activity, idOrKey: String, obfuscatedAccountId: String? = null, completion: ((Result<Boolean>) -> Unit)? = null) =
+        run(completion) { redeem(activity, offer(idOrKey), obfuscatedAccountId) }
+
+    internal suspend fun redeem(activity: Activity?, offer: SnagOffer, obfuscatedAccountId: String? = null): Boolean {
+        val c = core ?: throw SnagError.NotConfigured()
+        if (offer.productId.isEmpty()) throw SnagError.Api(400, "offer_incomplete", "The offer has no product id")
+        val accountId = obfuscatedAccountId ?: c.session.user?.appAccountToken
+        val handler = purchaseHandler
+        val bought: Boolean
+        if (handler != null) {
+            bought = handler(SnagOfferPurchase(offer, accountId))
+            // Bought through the app's own stack: pick the purchase up from Play (if present).
+            if (bought) c.observePurchases()
+        } else {
+            val purchases = PlayBilling.purchase(activity ?: ActivityTracker.current ?: throw SnagError.Api(400, "no_activity", "No activity to show Google Play"), offer, accountId)
+            bought = purchases.isNotEmpty()
+            val userId = c.session.user?.id
+            if (bought && c.options.observePurchases && userId != null) c.scope.launch { c.purchases.report(userId, purchases) }
+        }
+        if (bought) c.offerRedeemed(offer)
+        return bought
+    }
+
+    /** Open the Play Store subscription page (cancel flow's last step). */
+    internal fun manageSubscriptionUri(context: Context, productId: String?): Uri =
+        Uri.parse("https://play.google.com/store/account/subscriptions" +
+            (productId?.takeIf { it.isNotEmpty() }?.let { "?sku=$it&package=${context.packageName}" } ?: ""))
+}

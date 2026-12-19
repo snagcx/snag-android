@@ -1,0 +1,132 @@
+package cx.snag
+
+import android.app.Activity
+import android.content.Context
+import com.android.billingclient.api.AcknowledgePurchaseParams
+import com.android.billingclient.api.BillingClient
+import com.android.billingclient.api.BillingClientStateListener
+import com.android.billingclient.api.BillingFlowParams
+import com.android.billingclient.api.BillingResult
+import com.android.billingclient.api.PendingPurchasesParams
+import com.android.billingclient.api.ProductDetails
+import com.android.billingclient.api.Purchase
+import com.android.billingclient.api.QueryProductDetailsParams
+import com.android.billingclient.api.QueryPurchasesParams
+import cx.snag.internal.PurchaseSource
+import cx.snag.internal.StorePurchase
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+
+/** Default offer purchase through Google Play Billing (used when Snag.purchaseHandler isn't set). */
+internal object PlayBilling {
+    val available: Boolean = try { Class.forName("com.android.billingclient.api.BillingClient"); true } catch (_: Throwable) { false }
+
+    /** Buys [offer]. Returns the purchases in PURCHASED state (empty when the user cancelled or it's pending). */
+    suspend fun purchase(activity: Activity, offer: SnagOffer, obfuscatedAccountId: String?): List<StorePurchase> {
+        if (!available) throw SnagError.Api(501, "billing_unavailable",
+            "Add com.android.billingclient:billing-ktx to your app, or set Snag.purchaseHandler (e.g. to buy through RevenueCat).")
+        val result = CompletableDeferred<Pair<BillingResult, List<Purchase>?>>()
+        val client = BillingClient.newBuilder(activity.applicationContext)
+            .setListener { r, p -> result.complete(r to p) }
+            .enablePendingPurchases(PendingPurchasesParams.newBuilder().enableOneTimeProducts().build()).build()
+        try {
+            connect(client)
+            val details = queryDetails(client, offer.productId) ?: run {
+                cx.snag.internal.Log.w { "Product ${offer.productId} isn't in Google Play for this app (check the Play Console)" }
+                throw SnagError.Api(404, "product_not_found", "This offer isn't available right now.")
+            }
+            val offers = details.subscriptionOfferDetails.orEmpty()
+            val basePlan = offer.androidBasePlanId.ifEmpty { offers.firstOrNull()?.basePlanId ?: "" }
+            val pick = offers.firstOrNull { it.basePlanId == basePlan && (if (offer.androidOfferId.isEmpty()) it.offerId == null else it.offerId == offer.androidOfferId) }
+                ?: throw SnagError.Api(400, "offer_unavailable", "This offer isn't available for this account")
+            val params = BillingFlowParams.newBuilder()
+                .setProductDetailsParamsList(listOf(BillingFlowParams.ProductDetailsParams.newBuilder()
+                    .setProductDetails(details).setOfferToken(pick.offerToken).build()))
+                .apply { obfuscatedAccountId?.let { setObfuscatedAccountId(it) } }.build()
+            val launch = client.launchBillingFlow(activity, params)
+            if (launch.responseCode != BillingClient.BillingResponseCode.OK) throw unavailable(launch)
+            val (r, purchases) = result.await()
+            return when (r.responseCode) {
+                BillingClient.BillingResponseCode.OK -> {
+                    val bought = purchases.orEmpty().filter { it.purchaseState == Purchase.PurchaseState.PURCHASED }
+                    bought.filter { !it.isAcknowledged }.forEach { p ->
+                        suspendCancellableCoroutine { c ->
+                            client.acknowledgePurchase(AcknowledgePurchaseParams.newBuilder().setPurchaseToken(p.purchaseToken).build()) { c.resume(Unit) }
+                        }
+                    }
+                    bought.map { it.toStorePurchase() }
+                }
+                BillingClient.BillingResponseCode.USER_CANCELED -> emptyList()
+                else -> throw unavailable(r)
+            }
+        } finally {
+            client.endConnection()
+        }
+    }
+
+    /** User-facing message; Play's debugMessage goes to the log only. */
+    private fun unavailable(r: BillingResult): SnagError.Api {
+        cx.snag.internal.Log.w { "Google Play Billing error ${r.responseCode}: ${r.debugMessage}" }
+        val msg = when (r.responseCode) {
+            BillingClient.BillingResponseCode.BILLING_UNAVAILABLE, BillingClient.BillingResponseCode.SERVICE_UNAVAILABLE,
+            BillingClient.BillingResponseCode.SERVICE_DISCONNECTED ->
+                "Google Play isn't available right now. Make sure you're signed in to the Play Store, then try again."
+            BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED -> "You already have this subscription."
+            BillingClient.BillingResponseCode.ITEM_UNAVAILABLE, BillingClient.BillingResponseCode.DEVELOPER_ERROR ->
+                "This offer isn't available right now."
+            BillingClient.BillingResponseCode.NETWORK_ERROR -> "Couldn't reach Google Play. Check your connection and try again."
+            else -> "Something went wrong with Google Play. Please try again."
+        }
+        return SnagError.Api(400, "billing_${r.responseCode}", msg)
+    }
+
+    internal suspend fun connect(client: BillingClient) = suspendCancellableCoroutine { c ->
+        client.startConnection(object : BillingClientStateListener {
+            override fun onBillingSetupFinished(r: BillingResult) {
+                if (!c.isActive) return
+                if (r.responseCode == BillingClient.BillingResponseCode.OK) c.resume(Unit)
+                else c.resumeWith(Result.failure(unavailable(r)))
+            }
+            override fun onBillingServiceDisconnected() {}
+        })
+    }
+
+    private suspend fun queryDetails(client: BillingClient, productId: String): ProductDetails? = suspendCancellableCoroutine { c ->
+        val params = QueryProductDetailsParams.newBuilder().setProductList(listOf(
+            QueryProductDetailsParams.Product.newBuilder().setProductId(productId).setProductType(BillingClient.ProductType.SUBS).build())).build()
+        client.queryProductDetailsAsync(params) { _, list -> c.resume(list.firstOrNull()) }
+    }
+}
+
+internal fun Purchase.toStorePurchase() = StorePurchase(
+    purchaseToken = purchaseToken, productId = products.firstOrNull() ?: "", orderId = orderId,
+    purchased = purchaseState == Purchase.PurchaseState.PURCHASED,
+)
+
+/** Current Play purchases (subscriptions and one-time products). Only constructed when Play Billing is on the classpath. */
+internal class PlayPurchaseSource(context: Context) : PurchaseSource {
+    private val context = context.applicationContext
+
+    override suspend fun purchases(): List<StorePurchase> {
+        val client = BillingClient.newBuilder(context)
+            .setListener { _, _ -> } // purchases made elsewhere in the app are picked up on the next sync
+            .enablePendingPurchases(PendingPurchasesParams.newBuilder().enableOneTimeProducts().build()).build()
+        try {
+            PlayBilling.connect(client)
+            return listOf(BillingClient.ProductType.SUBS, BillingClient.ProductType.INAPP).flatMap { query(client, it) }
+        } finally {
+            client.endConnection()
+        }
+    }
+
+    private suspend fun query(client: BillingClient, type: String): List<StorePurchase> = suspendCancellableCoroutine { c ->
+        client.queryPurchasesAsync(QueryPurchasesParams.newBuilder().setProductType(type).build()) { r, list ->
+            if (!c.isActive) return@queryPurchasesAsync
+            if (r.responseCode != BillingClient.BillingResponseCode.OK) {
+                cx.snag.internal.Log.w { "Google Play purchase query ($type) failed ${r.responseCode}: ${r.debugMessage}" }
+                c.resume(emptyList())
+            } else c.resume(list.map { it.toStorePurchase() })
+        }
+    }
+}

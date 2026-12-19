@@ -1,0 +1,105 @@
+package cx.snag
+
+import cx.snag.internal.Log
+import cx.snag.internal.SnagCore
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.time.Instant
+
+/** How an in-app message ended. */
+sealed class InAppOutcome {
+    data class Clicked(val index: Int) : InAppOutcome()
+    data object Dismissed : InAppOutcome()
+    /** Survey: index = option index (choice) or the score (NPS 0–10, rating 1–5). */
+    data class Answered(val index: Int, val value: String, val comment: String) : InAppOutcome()
+    data object ReviewRequested : InAppOutcome()
+    data object OfferRedeemed : InAppOutcome()
+}
+
+/** Draws in-app messages. The SDK's UI module installs the default one; tests use a fake. */
+fun interface InAppPresenter {
+    /** Show [message]; call [finish] exactly once. Return false if it can't be shown now (no activity). */
+    fun present(message: SnagInAppMessage, finish: (InAppOutcome) -> Unit): Boolean
+
+    /** Called when [message] arrives (before it is shown), e.g. to start loading its image. */
+    fun prefetch(message: SnagInAppMessage) {}
+}
+
+/** Shows one in-app message at a time, in arrival order, and reports what happened. */
+internal class InAppCoordinator(private val core: SnagCore) {
+    var presenter: InAppPresenter? = null
+    private val seen = mutableSetOf<String>()
+    private val queue = ArrayDeque<SnagInAppMessage>()
+    @Volatile var current: SnagInAppMessage? = null; private set
+    var gapMillis = 600L
+
+    fun receive(list: List<SnagInAppMessage>) {
+        core.main {
+            val now = Instant.now()
+            for (m in list) {
+                if (m.id in seen) continue
+                if (m.expiresAt != null && !m.expiresAt.isAfter(now)) continue
+                seen += m.id
+                queue.addLast(m)
+                try { presenter?.prefetch(m) } catch (e: Exception) { Log.w { "Couldn't prefetch in-app ${m.id}: ${e.message}" } }
+            }
+            showNext()
+        }
+    }
+
+    fun showNext() = core.main {
+        while (true) {
+            if (current != null || Snag.inAppMessagesPaused) return@main
+            val p = presenter ?: return@main
+            val m = queue.removeFirstOrNull() ?: return@main
+            if (Snag.shouldShowInAppMessage?.invoke(m) == false) { seen -= m.id; continue }
+            current = m
+            report(m, "shown")
+            var done = false
+            val ok = p.present(m) { outcome -> if (!done) { done = true; finished(m, outcome) } }
+            if (!ok && !done) { done = true; finished(m, InAppOutcome.Dismissed) }
+            return@main
+        }
+    }
+
+    private fun finished(m: SnagInAppMessage, outcome: InAppOutcome) {
+        when (outcome) {
+            is InAppOutcome.Clicked -> {
+                report(m, "clicked", outcome.index)
+                m.buttons.getOrNull(outcome.index)?.let { core.perform(it.action) }
+            }
+            InAppOutcome.Dismissed -> report(m, "dismissed")
+            is InAppOutcome.Answered -> {
+                report(m, "clicked", outcome.index)
+                val props = mutableMapOf<String, Any?>("message_id" to m.id, "answer" to outcome.value,
+                    "question_type" to (m.survey?.kind?.name?.lowercase() ?: ""))
+                if (m.survey != null && m.survey.kind != SnagInAppMessage.Survey.Kind.CHOICE) props["score"] = outcome.index
+                if (outcome.comment.isNotEmpty()) props["comment"] = outcome.comment
+                Snag.track("survey_answered", props)
+            }
+            InAppOutcome.ReviewRequested -> Unit
+            InAppOutcome.OfferRedeemed -> report(m, "clicked", 0)
+        }
+        core.scope.launch {
+            delay(gapMillis)
+            core.main { current = null; showNext() }
+        }
+    }
+
+    private fun report(m: SnagInAppMessage, type: String, index: Int? = null) {
+        core.scope.launch {
+            try {
+                core.api.request("POST", "sdk/inapp/${m.id}/events", buildJsonObject { put("type", type); index?.let { put("button_index", it) } })
+            } catch (e: Exception) { Log.w { "Couldn't report in-app $type: ${e.message}" } }
+        }
+    }
+
+    suspend fun refresh() {
+        try {
+            val res = core.api.request("GET", "sdk/inapp")?.obj()
+            receive(res?.arrAt("data")?.mapNotNull { it.obj()?.let(SnagInAppMessage::parse) } ?: emptyList())
+        } catch (e: Exception) { Log.w { "Couldn't fetch in-app messages: ${e.message}" } }
+    }
+}

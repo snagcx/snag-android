@@ -1,0 +1,439 @@
+package cx.snag.internal
+
+import cx.snag.InAppCoordinator
+import cx.snag.SnagArticle
+import cx.snag.SnagCancelFlow
+import cx.snag.SnagCancelResponse
+import cx.snag.SnagConversation
+import cx.snag.SnagHelpCollection
+import cx.snag.SnagHelpHome
+import cx.snag.SnagInAppMessage
+import cx.snag.SnagNotification
+import cx.snag.SnagOffer
+import cx.snag.SnagOptions
+import cx.snag.SnagPaywallOutcome
+import cx.snag.SnagRealtimeEvent
+import cx.snag.SnagUser
+import cx.snag.articleSummary
+import cx.snag.arrAt
+import cx.snag.instant
+import cx.snag.int
+import cx.snag.isoAt
+import cx.snag.jsonObjectOf
+import cx.snag.nonEmpty
+import cx.snag.obj
+import cx.snag.objAt
+import cx.snag.str
+import cx.snag.strOrEmpty
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.io.File
+import java.net.URLEncoder
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/** Everything a configured SDK instance owns. Android specifics (context, lifecycle, UI) are injected. */
+internal class SnagCore(
+    val appKey: String,
+    val options: SnagOptions,
+    kv: KeyValueStore,
+    secrets: SecretStore,
+    queueDir: File,
+    deviceInfo: (String?) -> JsonObject,
+    val mainExecutor: (Runnable) -> Unit,
+    /** `versionName` (no build number), sent as event context. */
+    val appVersion: String = "",
+    val api: ApiClient = ApiClient(options.apiUrl, appKey, DeviceInfo.sdkVersion),
+) {
+    /** Nothing the SDK does in the background may crash the host app: unexpected errors are logged instead. */
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
+        Log.e { "Unexpected error in Snag (ignored): ${e.javaClass.simpleName}: ${e.message}" }
+    })
+    /** Serial: events are queued in the order track() was called (disk writes stay off the caller's thread). */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val queueWriter = Dispatchers.IO.limitedParallelism(1)
+    val identity = Identity(kv, secrets, appKey)
+    val session = SessionManager(api, identity, deviceInfo)
+    val queue = EventQueue(api, File(queueDir, "events-${identity.suffix}.json"), options.maxQueuedEvents)
+    val realtime = RealtimeClient(options.apiUrl, appKey, session, api.http, scope)
+    val inApp = InAppCoordinator(this)
+    /** Google Play purchase reporting; `purchases.source` is set by the Android layer when Play Billing is present. */
+    val purchases = PurchaseReporter(api, kv, identity.ns) { session.user?.id }
+    /** Attribution provider payloads ([cx.snag.Snag.setAttribution]). */
+    val attribution = AttributionReporter(api, kv, identity.ns)
+    /** Referrals (`Snag.referrals`); `referrals.installReferrer` is set by the Android layer when the library is present. */
+    val referrals = cx.snag.ReferralManager(this, identity)
+
+    private val _sessionChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+    /** Emits after identify/logout finish (a different user may be signed in). */
+    val sessionChanges: SharedFlow<Unit> = _sessionChanges
+
+    @Volatile var unread = 0; private set
+    @Volatile var lastOpen = 0L
+    @Volatile var foreground = false
+    /** Current analytics session (new at each [beginAnalyticsSession]), sent as event context. */
+    @Volatile var sessionId: String? = null; private set
+    /** When the current analytics session began. */
+    @Volatile var analyticsStartedAt = 0L
+    /** When each paywall was last shown (epoch ms), to measure time on it. */
+    private val paywallShownAt = ConcurrentHashMap<String, Long>()
+    private var timer: Job? = null
+    @Volatile private var unreadInFlight = false
+    /** Current remote config (cached value until the background fetch completes). */
+    @Volatile var sdkConfig: SdkConfig = SdkConfig.decode(identity.sdkConfig) ?: SdkConfig(); private set
+    @Volatile private var configInFlight = false
+
+    /** UI hooks (installed by the Android layer). */
+    var openUrl: (String) -> Unit = {}
+    var showMessenger: (conversationId: String?, startNew: Boolean) -> Unit = { _, _ -> }
+    var showReferrals: () -> Unit = {}
+
+    init {
+        api.dormant = !sdkConfig.enabled
+        queue.minFlushIntervalMs = sdkConfig.minFlushIntervalSeconds * 1000
+        realtime.allowed = { !api.dormant }
+        // Mid-session 503 sdk_disabled: go dormant now, check the config again after Retry-After.
+        api.onDisabled = { secs -> applyConfig(sdkConfig.copy(enabled = false, nextCheckAt = api.clock() + secs * 1000)) }
+        session.onApplied = { user, changed, unreadCount ->
+            if (changed) main { cx.snag.Snag.onUserChange?.invoke(user) }
+            unreadCount?.let { setUnread(it) }
+        }
+        scope.launch {
+            realtime.events.collect { e ->
+                when (e) {
+                    is SnagRealtimeEvent.Ready, is SnagRealtimeEvent.ConversationUpdated -> refreshUnread()
+                    is SnagRealtimeEvent.InAppMessage -> SnagInAppMessage.parse(e.raw)?.let { inApp.receive(listOf(it)) }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    fun main(block: () -> Unit) = mainExecutor(Runnable(block))
+
+    fun start() {
+        // Synchronously, so events tracked right after configure() already belong to this session.
+        beginAnalyticsSession()
+        timer = scope.launch {
+            val every = maxOf(1, options.flushIntervalSeconds) * 1000
+            while (isActive) { delay(every); refreshConfigIfDue(); queue.flush() }
+        }
+        scope.launch { refreshConfig() }
+        scope.launch { openSession() }
+    }
+
+    // --- remote config / kill switch --------------------------------------------------------------------------
+    /** After a failed fetch, wait this long before the timer tries again (don't poll a down server every tick). */
+    @Volatile private var configRetryAt = 0L
+
+    /** Called on the flush timer, so a long foreground session still notices `check_again_in` passing. */
+    suspend fun refreshConfigIfDue() {
+        val now = api.clock()
+        if (now >= sdkConfig.nextCheckAt && now >= configRetryAt) refreshConfig()
+    }
+
+    /** GET sdk/config. A failure keeps the cached value and changes nothing. */
+    suspend fun refreshConfig() {
+        if (configInFlight) return
+        configInFlight = true
+        try {
+            val o = api.request("GET", ApiClient.CONFIG_PATH, auth = false)?.obj() ?: return
+            configRetryAt = 0
+            applyConfig(SdkConfig.fromResponse(o, api.clock()))
+        } catch (e: Exception) {
+            configRetryAt = api.clock() + 5 * 60_000L
+            Log.d { "Couldn't fetch the Snag SDK config: ${e.message}" }
+        } finally {
+            configInFlight = false
+        }
+    }
+
+    fun applyConfig(c: SdkConfig) {
+        val wasDormant = !sdkConfig.enabled
+        sdkConfig = c
+        identity.sdkConfig = c.encode()
+        api.dormant = !c.enabled
+        queue.minFlushIntervalMs = c.minFlushIntervalSeconds * 1000
+        if (!c.enabled) {
+            if (!wasDormant) Log.w { "Snag is disabled for this app; events are kept on the device until it's re-enabled" }
+            realtime.stop()
+        } else if (wasDormant) {
+            beginAnalyticsSession()
+            queue.resetBackoff()
+            scope.launch {
+                if (lastOpen == 0L) openSession() // never got a session while dormant: open one (it flushes too)
+                else { queue.flush(); if (foreground) realtime.start() }
+            }
+        }
+    }
+
+    fun shutdown() {
+        realtime.stop()
+        timer?.cancel()
+        scope.cancel()
+    }
+
+    suspend fun openSession() {
+        try {
+            session.open()
+            lastOpen = System.currentTimeMillis()
+            identity.pushToken?.let { registerPush(it) }
+            queue.flush()
+            observePurchases()
+            scope.launch { attribution.flush() } // anything pending from setAttribution (this or an earlier launch)
+            scope.launch { referrals.claimInstallReferrerOnce() } // first launch: the Play Install Referrer's invite code
+            inApp.refresh()
+            if (foreground) realtime.start()
+        } catch (e: Exception) {
+            Log.w { "Couldn't open a Snag session: ${e.message}. It will retry on the next call." }
+        }
+    }
+
+    fun onForeground() {
+        foreground = true
+        // Back after 30+ minutes: a new analytics session. ProcessLifecycleOwner also reports the launch itself,
+        // whose session start() has just begun, hence the second check.
+        val now = System.currentTimeMillis()
+        if (now - lastOpen >= SESSION_GAP_MS && now - analyticsStartedAt >= SESSION_GAP_MS) beginAnalyticsSession()
+        if (api.clock() >= sdkConfig.nextCheckAt) scope.launch { refreshConfig() }
+        scope.launch {
+            if (System.currentTimeMillis() - lastOpen < SESSION_GAP_MS && session.token != null) {
+                realtime.start(); inApp.refresh()
+            } else openSession()
+        }
+    }
+
+    fun onBackground() {
+        foreground = false
+        realtime.stop()
+        scope.launch { queue.flush() }
+    }
+
+    fun setUnread(n: Int) {
+        if (n == unread) return
+        unread = n
+        main { cx.snag.Snag.onUnreadCountChange?.invoke(n) }
+    }
+
+    fun refreshUnread() {
+        if (unreadInFlight) return
+        unreadInFlight = true
+        scope.launch {
+            try { setUnread(listConversations().sumOf { it.unreadCount }) } catch (_: Exception) { } finally { unreadInFlight = false }
+        }
+    }
+
+    suspend fun listConversations(): List<SnagConversation> =
+        (api.request("GET", "sdk/conversations")?.obj()?.arrAt("data") ?: emptyList()).mapNotNull { it.obj()?.let(SnagConversation::from) }
+
+    // --- identity ---------------------------------------------------------------------------------------------
+    suspend fun identify(userId: String, userHash: String?, traits: cx.snag.SnagTraits?): SnagUser {
+        val switching = identity.userId != null && identity.userId != userId
+        val u = session.identify(userId, userHash, traits)
+        if (switching) identity.pushToken?.let { registerPush(it) } // the push token moves to the new user
+        observePurchases()
+        realtime.restart()
+        _sessionChanges.tryEmit(Unit)
+        return u
+    }
+
+    suspend fun logout() {
+        queue.flush()
+        runCatching { api.request("DELETE", "sdk/push-token") }
+        session.reset()
+        lastOpen = System.currentTimeMillis()
+        setUnread(0)
+        realtime.restart()
+        identity.pushToken?.let { registerPush(it) }
+        _sessionChanges.tryEmit(Unit)
+    }
+
+    suspend fun deleteUser() {
+        api.request("DELETE", "sdk/user/delete")
+        queue.clear()
+        realtime.stop()
+        session.reset()
+        lastOpen = System.currentTimeMillis()
+        setUnread(0)
+        identity.pushToken?.let { registerPush(it) }
+        if (foreground) realtime.start()
+        _sessionChanges.tryEmit(Unit)
+    }
+
+    // --- purchases --------------------------------------------------------------------------------------------
+    /** Background purchase sync after a session start / identify (when [SnagOptions.observePurchases] is on). */
+    fun observePurchases() {
+        if (options.observePurchases && purchases.source != null) scope.launch { purchases.sync() }
+    }
+
+    suspend fun syncPurchases() = purchases.sync()
+
+    // --- attribution ------------------------------------------------------------------------------------------
+    /** Normalizes [data] now (a snapshot of the caller's map); hashing, storage and the request run in the background. */
+    fun setAttribution(provider: cx.snag.SnagAttributionProvider, data: Map<*, *>) {
+        val json = try { AttributionReporter.normalize(data) } catch (e: Exception) {
+            Log.w { "Snag.setAttribution: couldn't read the ${provider.wireValue} payload (${e.javaClass.simpleName}); not sent" }
+            return
+        }
+        scope.launch { attribution.submit(provider, json) }
+    }
+
+    // --- events -----------------------------------------------------------------------------------------------
+    fun track(name: String, properties: Map<String, Any?>) {
+        try { queue.validate(name) } catch (e: Exception) { Log.e { e.message ?: "Invalid event" }; return }
+        record(name, properties)
+    }
+
+    /** Queue an event with this session's context. Cheap; never blocks. */
+    fun record(name: String, properties: Map<String, Any?>, atMs: Long = System.currentTimeMillis()) {
+        val ts = isoAt(atMs)
+        val props = jsonObjectOf(properties)
+        val ctx = EventContext(appVersion, sessionId)
+        scope.launch(queueWriter) { if (queue.add(name, props, ts, ctx) >= options.flushAt) scope.launch { queue.flush() } }
+    }
+
+    /** New analytics session, and `app_opened` when [SnagOptions.autoCapture] is on. */
+    fun beginAnalyticsSession() {
+        sessionId = UUID.randomUUID().toString()
+        analyticsStartedAt = System.currentTimeMillis()
+        paywallShownAt.clear()
+        if (!options.autoCapture) return
+        val first = !identity.appOpenedBefore
+        identity.appOpenedBefore = true
+        record("app_opened", mapOf("first_open" to first))
+    }
+
+    // --- product analytics (backend docs/PRODUCT_ANALYTICS.md) ------------------------------------------------
+    fun screen(name: String, properties: Map<String, Any?>) {
+        if (name.isEmpty()) return
+        record("screen_viewed", properties + ("screen" to name.take(100)))
+    }
+
+    fun onboardingStep(step: String, index: Int) {
+        if (step.isEmpty()) return
+        record("onboarding_step", mapOf("step" to step.take(100), "index" to index))
+    }
+
+    fun onboardingCompleted() = record("onboarding_completed", emptyMap())
+
+    fun paywallViewed(paywall: String, placement: String?) {
+        if (paywall.isEmpty()) return
+        val now = System.currentTimeMillis()
+        paywallShownAt[paywall] = now
+        val p = mutableMapOf<String, Any?>("paywall" to paywall.take(100))
+        placement?.takeIf { it.isNotEmpty() }?.let { p["placement"] = it.take(100) }
+        record("paywall_viewed", p, now)
+    }
+
+    fun paywallClosed(paywall: String, outcome: SnagPaywallOutcome, productId: String?, placement: String?) {
+        if (paywall.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val shown = paywallShownAt.remove(paywall)
+        val p = mutableMapOf<String, Any?>("paywall" to paywall.take(100), "outcome" to outcome.value)
+        shown?.let { p["seconds"] = Math.round((now - it) / 100.0) / 10.0 }
+        productId?.takeIf { it.isNotEmpty() }?.let { p["product_id"] = it }
+        placement?.takeIf { it.isNotEmpty() }?.let { p["placement"] = it.take(100) }
+        record("paywall_closed", p, now)
+    }
+
+    fun purchaseRestored(productId: String?) =
+        record("purchase_restored", productId?.takeIf { it.isNotEmpty() }?.let { mapOf("product_id" to it) } ?: emptyMap())
+
+    companion object {
+        /** Foregrounding after this long since the last session opened starts a new one (same as iOS). */
+        const val SESSION_GAP_MS = 30 * 60_000L
+    }
+
+    // --- push -------------------------------------------------------------------------------------------------
+    fun setPushToken(token: String) {
+        identity.pushToken = token
+        scope.launch { registerPush(token) }
+    }
+
+    suspend fun registerPush(token: String) {
+        try { api.request("PUT", "sdk/push-token", buildJsonObject { put("push_token", token); put("provider", "fcm") }) }
+        catch (e: Exception) { Log.w { "Couldn't register the push token: ${e.message}" } }
+    }
+
+    fun handleNotification(n: SnagNotification) {
+        n.deliveryId?.let { id -> scope.launch { runCatching { api.request("POST", "sdk/deliveries/$id/opened") } } }
+        main {
+            val handler = cx.snag.Snag.onNotificationOpened
+            when {
+                handler != null -> handler(n)
+                cx.snag.Snag.opensMessengerForReplies && n.kind == SnagNotification.Kind.REPLY && n.conversationId != null ->
+                    showMessenger(n.conversationId, false)
+                n.link != null -> perform(SnagInAppMessage.Action.DeepLink(n.link))
+            }
+        }
+    }
+
+    // --- actions ----------------------------------------------------------------------------------------------
+    fun perform(action: SnagInAppMessage.Action) = main {
+        when (action) {
+            is SnagInAppMessage.Action.DeepLink -> action.url?.let { url ->
+                // snag://referrals… is the SDK's own (referral sheet / invite code), before the app's handler.
+                if (cx.snag.ReferralLinks.isSnagReferralsUrl(url)) cx.snag.SnagReferrals.handle(url)
+                else if (cx.snag.Snag.onDeepLink?.invoke(url) != true) openUrl(url)
+            }
+            is SnagInAppMessage.Action.Paywall -> cx.snag.Snag.onPaywallRequested?.invoke(action.placement)
+                ?: Log.w { "A message asked to open the paywall, but Snag.onPaywallRequested isn't set" }
+            SnagInAppMessage.Action.OpenChat -> showMessenger(null, false)
+            SnagInAppMessage.Action.Dismiss -> Unit
+        }
+    }
+
+    // --- offers, cancel flow, help ----------------------------------------------------------------------------
+    suspend fun offer(idOrKey: String): SnagOffer =
+        SnagOffer.from(api.request("GET", "sdk/offers/${enc(idOrKey)}")?.obj() ?: throw cx.snag.SnagError.Decoding("Empty offer"))
+
+    suspend fun offerRedeemed(offer: SnagOffer) {
+        track("offer_purchase_completed", mapOf("offer_key" to offer.key, "product_id" to offer.productId))
+        runCatching { api.request("POST", "sdk/offers/${enc(offer.ref)}/redeemed") }
+    }
+
+    suspend fun cancelFlow(): SnagCancelFlow = SnagCancelFlow.from(api.request("GET", "sdk/cancel-flow")?.obj() ?: JsonObject(emptyMap()))
+
+    suspend fun submitCancelReason(reason: String, comment: String): Pair<Int?, SnagCancelResponse> {
+        val res = api.request("POST", "sdk/cancel-flow/responses", buildJsonObject { put("reason", reason); put("comment", comment) })?.obj()
+        return res?.int("response_id") to SnagCancelResponse.from(res?.objAt("response"))
+    }
+
+    suspend fun cancelOutcome(responseId: Int, accepted: Boolean) {
+        runCatching { api.request("POST", "sdk/cancel-flow/responses/$responseId/outcome", buildJsonObject { put("outcome", if (accepted) "accepted" else "declined") }) }
+    }
+
+    suspend fun helpHome(): SnagHelpHome {
+        val o = api.request("GET", "sdk/help")?.obj() ?: JsonObject(emptyMap())
+        return SnagHelpHome(
+            o.arrAt("collections")?.mapNotNull { it.obj() }?.map { SnagHelpCollection(it.strOrEmpty("id"), it.strOrEmpty("name"), it.nonEmpty("icon"), it.int("article_count") ?: 0) } ?: emptyList(),
+            o.arrAt("popular")?.mapNotNull { it.obj()?.let(::articleSummary) } ?: emptyList(),
+        )
+    }
+
+    suspend fun searchArticles(query: String? = null, collectionId: String? = null) =
+        (api.request("GET", "sdk/help/articles?" + (query?.let { "q=${enc(it)}" } ?: "collection_id=${enc(collectionId ?: "")}"))?.obj()?.arrAt("data") ?: emptyList())
+            .mapNotNull { it.obj()?.let(::articleSummary) }
+
+    suspend fun article(id: String): SnagArticle {
+        val o = api.request("GET", "sdk/help/articles/${enc(id)}")?.obj() ?: throw cx.snag.SnagError.Decoding("Empty article")
+        return SnagArticle(o.strOrEmpty("id"), o.nonEmpty("collection_id"), o.strOrEmpty("title"), o.strOrEmpty("body"), o.instant("updated_at"))
+    }
+
+    suspend fun articleFeedback(id: String, helpful: Boolean) {
+        runCatching { api.request("POST", "sdk/help/articles/${enc(id)}/feedback", buildJsonObject { put("helpful", helpful) }) }
+    }
+
+    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
+}

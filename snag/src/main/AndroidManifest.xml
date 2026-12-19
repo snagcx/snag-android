@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <application>
+        <!-- Messenger, help center and cancel flow screens. -->
+        <activity
+            android:name="cx.snag.ui.SnagActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Snag"
+            android:windowSoftInputMode="adjustResize" />
+        <!-- Transparent host for in-app messages (modal, banner, card, survey, offer). -->
+        <activity
+            android:name="cx.snag.ui.SnagOverlayActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Snag.Overlay" />
+    </application>
+</manifest>

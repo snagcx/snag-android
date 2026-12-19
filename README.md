@@ -1,0 +1,202 @@
+# Snag Android SDK
+
+In-app support and engagement for Android subscription apps. Kotlin, Jetpack Compose UI, minSdk 26 (Android 8.0).
+Feature parity with the [iOS SDK](https://github.com/snagcx/snag-ios).
+
+| Module | |
+|---|---|
+| `snag/` | The SDK library (`cx.snag`) |
+| `example/` | "Stillwater", a sample app with a complete integration and the end-to-end tests |
+
+## Install
+
+```kotlin
+// settings.gradle.kts
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+        maven("https://raw.githubusercontent.com/snagcx/snag-android/maven") {
+            content { includeGroup("cx.snag") }
+        }
+    }
+}
+
+// app/build.gradle.kts
+dependencies {
+    implementation("cx.snag:snag-android:0.1.0")
+}
+```
+
+## Quickstart
+
+```kotlin
+// Application.onCreate
+Snag.configure(this, "pk_live_…")                       // public SDK key from Settings → SDK keys
+
+// After login (userHash = HMAC-SHA256(identity secret, userId), computed on your server)
+Snag.identify(user.id, userHash = user.snagHash, traits = SnagTraits(email = user.email, attributes = mapOf("plan" to "annual")))
+
+Snag.track("session_completed", mapOf("minutes" to 10))
+Snag.logout()
+```
+
+### Messenger, help center, cancel flow
+
+```kotlin
+Snag.presentMessenger(activity)                         // or embed: SnagMessenger(onClose = { … })
+Snag.onUnreadCountChange = { count -> badge = count }
+Snag.theme = SnagTheme(primary = Color(0xFF4F46E5))     // defaults come from the dashboard
+
+Snag.presentHelpCenter(activity)
+Snag.presentArticle("art_…", activity)
+Snag.presentCancelFlow(activity) { result -> }          // SAVED, PAUSED, CHATTING, PROCEEDED_TO_CANCEL, DISMISSED
+```
+
+### In-app messages and offers
+
+Messages from workflows and broadcasts (modal, banner, card, full screen, offer, review prompt, survey) are fetched
+on launch and foreground and arrive live while the app is open.
+
+```kotlin
+Snag.onPaywallRequested = { placement -> Superwall.instance.register(placement ?: "default") }
+Snag.onDeepLink = { url -> router.open(url) }           // return false to let Snag open it
+Snag.inAppMessagesPaused = true                         // e.g. during onboarding
+Snag.shouldShowInAppMessage = { msg -> !inCheckout }
+
+Snag.redeemOffer(activity, "annual_save50") { result -> }
+// Offers use Google Play Billing by default (add com.android.billingclient:billing-ktx to your app),
+// matching the dashboard offer's base plan / offer id. To buy through RevenueCat instead:
+Snag.purchaseHandler = { purchase -> /* buy purchase.offer.productId; return true on success */ true }
+```
+
+### Referrals
+
+Each user gets an invite link (`https://snag.cx/r/{code}`); a friend who installs and subscribes earns both of them the
+rewards set in the dashboard (Acquire → Referrals).
+
+```kotlin
+Snag.referrals.presentSheet(activity)                  // or embed: SnagReferralScreen(onClose = { … })
+Snag.referrals.share(activity)                         // system share sheet with the share text
+
+// In your deep-link / App Links handler: claims the code in https://snag.cx/r/{code}, ?snag_ref={code} and
+// snag://referrals?code={code}, or opens the sheet for snag://referrals. Returns false for other links.
+intent.data?.let { Snag.referrals.handle(it) }
+
+// Custom rewards: grant them and return true.
+Snag.referrals.onCustomReward = { reward -> wallet.add(reward.value); true }
+
+// Your own UI (suspend functions):
+val info = Snag.referrals.info()                       // code, url, shareText, rewards, invited, qualified, referredBy
+val result = Snag.referrals.claim("ABCD2345")          // "Have an invite code?"; status claimed | rejected
+Snag.referrals.redeem(reward, activity)                // offer code → Play redeem page, offer → Play Billing, custom → onCustomReward
+```
+
+Play Store installs from an invite link carry the code in the Play Install Referrer. Add
+`com.android.installreferrer:installreferrer:2.2` to your app and Snag claims it once, on the first launch after
+install. Without the library this is skipped. In-app message buttons linking to `snag://referrals` open the sheet.
+
+### Subscriptions from Google Play
+
+With Play Billing in your app, Snag reports the user's Google Play purchases (subscriptions and one-time products in
+the `PURCHASED` state) after each session start and `identify`, so the dashboard shows their subscription. Each purchase
+is sent once per Snag user; failures are logged and retried on the next sync, never thrown.
+
+```kotlin
+// Link purchases you make yourself to the Snag user (redeemOffer does this for you):
+BillingFlowParams.newBuilder()
+    .setProductDetailsParamsList(products)
+    .apply { Snag.appAccountToken?.let { setObfuscatedAccountId(it) } }   // null until a session is open
+    .build()
+
+Snag.syncPurchases()                                    // report right away, e.g. after your own purchase completes
+Snag.configure(this, "pk_live_…", SnagOptions(observePurchases = false))   // opt out of automatic reporting
+```
+
+### Product analytics
+
+Screens, onboarding and paywalls, for the dashboard's funnels, retention and paywall reports. Each call is an event
+with a fixed name, so it also works in segments and workflow triggers.
+
+```kotlin
+Snag.screen("Home")                                     // screen_viewed
+Snag.onboardingStep("pick_goal", index = 2)             // onboarding_step (1 = first step)
+Snag.onboardingCompleted()                              // onboarding_completed
+Snag.paywallViewed("main", placement = "onboarding")    // paywall_viewed
+Snag.paywallClosed("main", SnagPaywallOutcome.PURCHASED, productId = "pro_annual")  // paywall_closed, with seconds on it
+Snag.purchaseRestored(productId = "pro_annual")         // purchase_restored
+```
+
+Each session start (launch, or return after 30+ minutes) records `app_opened` with `first_open` on a new install.
+Every event, `track()` included, carries the app's `versionName` and a session id. Purchases themselves come from
+Google Play, not from these calls.
+
+```kotlin
+Snag.configure(this, "pk_live_…", SnagOptions(autoCapture = false))       // no app_opened
+```
+
+### Attribution from AppsFlyer, Adjust or Branch
+
+Pass your attribution provider's answer to Snag so the dashboard's channel report knows which ad network (Meta,
+TikTok, Google, …) brought each user. Call it from the provider's callback, every time: each distinct payload is sent
+once per install, in the background, and retried on a later launch if the network or server fails. Never throws.
+
+```kotlin
+// AppsFlyer: AppsFlyerConversionListener
+override fun onConversionDataSuccess(data: MutableMap<String, Any>) =
+    Snag.setAttribution(data, SnagAttributionProvider.APPSFLYER)
+
+// Adjust: AdjustConfig.setOnAttributionChangedListener
+config.setOnAttributionChangedListener { a ->
+    Snag.setAttribution(mapOf("network" to a.network, "campaign" to a.campaign, "adgroup" to a.adgroup,
+        "creative" to a.creative, "tracker_name" to a.trackerName), SnagAttributionProvider.ADJUST)
+}
+
+// Branch: session init callback
+Branch.sessionBuilder(activity).withCallback { params, error ->
+    if (error == null && params != null) Snag.setAttribution(params.keys().asSequence().associateWith { params.opt(it) }, SnagAttributionProvider.BRANCH)
+}.init()
+
+// Your own attribution (network is required; campaign_id, campaign_name, ad_group_id, ad_group_name, ad_id, ad_name, country optional)
+Snag.setAttribution(mapOf("network" to "tiktok", "campaign_id" to "1801"), SnagAttributionProvider.CUSTOM)
+```
+
+### Push (FCM)
+
+```kotlin
+class Messaging : FirebaseMessagingService() {
+    override fun onNewToken(token: String) = Snag.setPushToken(token)
+    override fun onMessageReceived(m: RemoteMessage) {
+        if (!Snag.handleRemoteMessage(this, m.data, m.notification?.title, m.notification?.body)) { /* yours */ }
+    }
+}
+// In your launcher activity's onCreate and onNewIntent:
+Snag.handleNotificationIntent(intent)                   // reply pushes open the conversation
+```
+
+Upload your FCM service account in the dashboard (Settings → Push credentials).
+
+### Privacy
+
+The user token is encrypted with an Android Keystore key. Identifiers live in `SharedPreferences("cx.snag.sdk")`;
+exclude `cx.snag.sdk*.xml` from Auto Backup so a restored device doesn't inherit the identity.
+`Snag.deleteUser()` erases the user's data in Snag (GDPR) and starts a fresh anonymous session.
+No advertising ID is collected.
+
+## Develop and test
+
+```bash
+./gradlew :snag:testDebugUnitTest                       # JVM tests against a scripted API (MockWebServer)
+
+# Live tests on an emulator against a local API (emulator reaches the host at 10.0.2.2)
+./gradlew :snag:connectedDebugAndroidTest -PsnagApiUrl=http://10.0.2.2:8010 \
+  -PsnagAppKey=pk_… -PsnagSecretKey=sk_… -PsnagAppId=app_…
+./gradlew :example:connectedDebugAndroidTest -PsnagAppKey=pk_… -PsnagSecretKey=sk_… -PsnagAppId=app_…
+```
+
+The secret key is only used by the tests to play the support agent and to send test messages; it never ships in the app.
+Every live test erases its user at the end.
+
+## License
+
+MIT. See [LICENSE](LICENSE). Docs: [docs.snag.cx](https://docs.snag.cx). Help: hi@snag.cx.
