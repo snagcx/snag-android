@@ -135,6 +135,26 @@ Google Play, not from these calls.
 Snag.configure(this, "pk_live_…", SnagOptions(autoCapture = false))       // no app_opened
 ```
 
+### Ad revenue (AdMob)
+
+Report what each ad impression earned, so the dashboard shows ad revenue next to subscriptions and in-app purchases
+(total and daily revenue, per-user value, and revenue by acquisition source). First turn on impression-level ad
+revenue in AdMob (**Settings → Impression-level ad revenue**), or AdMob never calls the paid event listener. Then
+forward the paid event:
+
+```kotlin
+rewardedAd.onPaidEventListener = OnPaidEventListener { adValue ->
+    Snag.trackAdRevenue(adValue.valueMicros, adValue.currencyCode, adValue.precisionType,
+        format = "rewarded", adUnitId = rewardedAd.adUnitId, placement = "extra_life")
+}
+```
+
+The micros are converted exactly (1234 micros is sent as `0.001234`), and Snag converts the currency to USD. `format`
+is `rewarded`, `interstitial`, `banner`, `app_open`, `native`, `rewarded_interstitial` or your own. From another ad
+network, pass the amount in major units: `Snag.trackAdRevenue(BigDecimal("0.0021"), "USD",
+AdRevenuePrecision.ESTIMATED, network = "applovin", format = "interstitial")`. The SDK doesn't depend on Google Mobile
+Ads. Calls with a value of zero or less, or no currency, are ignored with a warning.
+
 ### Attribution from AppsFlyer, Adjust or Branch
 
 Pass your attribution provider's answer to Snag so the dashboard's channel report knows which ad network (Meta,

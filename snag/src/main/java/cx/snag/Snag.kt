@@ -22,6 +22,7 @@ import cx.snag.ui.SnagActivity
 import cx.snag.ui.SnagNotifications
 import kotlinx.coroutines.launch
 import java.io.File
+import java.math.BigDecimal
 
 /**
  * In-app support and engagement for Android subscription apps.
@@ -202,6 +203,53 @@ object Snag {
     fun purchaseRestored(productId: String? = null) {
         core?.purchaseRestored(productId) ?: Log.e { "Snag isn't configured; dropped purchase_restored" }
     }
+
+    // --- ad revenue -------------------------------------------------------------------------------------------
+
+    /**
+     * Records what one ad impression earned (reserved event `snag_ad_revenue`), so the dashboard shows ad revenue
+     * next to subscriptions and in-app purchases. Call it from your ad SDK's paid event; for AdMob's `AdValue` use the
+     * `valueMicros` overload. `value` is in major units of [currency] (e.g. `0.000123` USD); Snag converts to USD.
+     * `format` is `rewarded`, `interstitial`, `banner`, `app_open`, `native`, `rewarded_interstitial` or your own.
+     * Ignored, with a warning, unless value > 0 and [currency] is set.
+     */
+    @JvmStatic @JvmOverloads
+    fun trackAdRevenue(
+        value: BigDecimal,
+        currency: String,
+        precision: AdRevenuePrecision = AdRevenuePrecision.UNKNOWN,
+        network: String = "admob",
+        format: String,
+        adUnitId: String? = null,
+        placement: String? = null,
+    ) {
+        core?.trackAdRevenue(value, currency, precision, network, format, adUnitId, placement)
+            ?: Log.e { "Snag isn't configured; dropped ad revenue" }
+    }
+
+    /**
+     * [trackAdRevenue] from AdMob's raw `AdValue` fields, without depending on Google Mobile Ads:
+     *
+     * ```
+     * rewardedAd.onPaidEventListener = OnPaidEventListener { adValue ->
+     *     Snag.trackAdRevenue(adValue.valueMicros, adValue.currencyCode, adValue.precisionType,
+     *         format = "rewarded", adUnitId = rewardedAd.adUnitId)
+     * }
+     * ```
+     *
+     * [valueMicros] is converted exactly (1234 micros = `0.001234`); [precisionType] is `AdValue.PrecisionType`.
+     */
+    @JvmStatic @JvmOverloads
+    fun trackAdRevenue(
+        valueMicros: Long,
+        currency: String,
+        precisionType: Int,
+        format: String,
+        adUnitId: String? = null,
+        placement: String? = null,
+        network: String = "admob",
+    ) = trackAdRevenue(BigDecimal.valueOf(valueMicros).movePointLeft(6), currency, AdRevenuePrecision.fromAdMob(precisionType),
+        network, format, adUnitId, placement)
 
     // --- push -------------------------------------------------------------------------------------------------
 

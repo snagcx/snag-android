@@ -11,6 +11,7 @@ import cx.snag.SnagInAppMessage
 import cx.snag.SnagNotification
 import cx.snag.SnagOffer
 import cx.snag.SnagOptions
+import cx.snag.AdRevenuePrecision
 import cx.snag.SnagPaywallOutcome
 import cx.snag.SnagRealtimeEvent
 import cx.snag.SnagUser
@@ -39,7 +40,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.File
+import java.math.BigDecimal
 import java.net.URLEncoder
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -350,7 +353,29 @@ internal class SnagCore(
     fun purchaseRestored(productId: String?) =
         record("purchase_restored", productId?.takeIf { it.isNotEmpty() }?.let { mapOf("product_id" to it) } ?: emptyMap())
 
+    /**
+     * Queues `snag_ad_revenue` (reserved name, so it skips [EventQueue.validate]). `value` goes out as a plain decimal
+     * string so a fraction of a cent survives JSON. Ignored, with a warning, unless value > 0 and currency is set.
+     */
+    fun trackAdRevenue(value: BigDecimal, currency: String, precision: AdRevenuePrecision, network: String, format: String,
+                       adUnitId: String?, placement: String?) {
+        if (value.signum() <= 0) { Log.w { "Snag.trackAdRevenue: value must be > 0 (got ${value.toPlainString()}); ignored" }; return }
+        val cur = currency.trim().uppercase(Locale.ROOT)
+        if (cur.isEmpty()) { Log.w { "Snag.trackAdRevenue: currency is blank; ignored" }; return }
+        val p = mutableMapOf<String, Any?>(
+            "value" to value.stripTrailingZeros().toPlainString(),
+            "currency" to cur,
+            "precision" to precision.wireValue,
+            "network" to (network.trim().ifEmpty { "admob" }).take(100),
+            "format" to format.trim().take(100),
+        )
+        adUnitId?.trim()?.takeIf { it.isNotEmpty() }?.let { p["ad_unit_id"] = it.take(200) }
+        placement?.trim()?.takeIf { it.isNotEmpty() }?.let { p["placement"] = it.take(100) }
+        record(AD_REVENUE_EVENT, p)
+    }
+
     companion object {
+        const val AD_REVENUE_EVENT = "snag_ad_revenue"
         /** Foregrounding after this long since the last session opened starts a new one (same as iOS). */
         const val SESSION_GAP_MS = 30 * 60_000L
     }

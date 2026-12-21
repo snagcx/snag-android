@@ -32,6 +32,35 @@ data class SnagOptions(
 /** How a paywall was closed (`paywall_closed` `outcome`). */
 enum class SnagPaywallOutcome(val value: String) { PURCHASED("purchased"), DISMISSED("dismissed"), RESTORED("restored") }
 
+/**
+ * How exact an ad impression's revenue is ([Snag.trackAdRevenue]). [wireValue] is the `precision` sent to Snag.
+ * Mirrors AdMob's `AdValue.PrecisionType`.
+ */
+enum class AdRevenuePrecision(val wireValue: String) {
+    /** Estimated from aggregate data. */
+    ESTIMATED("estimated"),
+    /** The publisher's own value, e.g. a CPM floor set in mediation. */
+    PUBLISHER_PROVIDED("publisher_provided"),
+    /** The exact amount paid for this impression. */
+    PRECISE("precise"),
+    /** Not known. */
+    UNKNOWN("unknown");
+
+    companion object {
+        /**
+         * Maps AdMob's `AdValue.getPrecisionType()` (`AdValue.PrecisionType`: 0 unknown, 1 estimated, 2 publisher
+         * provided, 3 precise). Other values map to [UNKNOWN].
+         */
+        @JvmStatic
+        fun fromAdMob(precisionType: Int): AdRevenuePrecision = when (precisionType) {
+            1 -> ESTIMATED
+            2 -> PUBLISHER_PROVIDED
+            3 -> PRECISE
+            else -> UNKNOWN
+        }
+    }
+}
+
 /** Where a [Snag.setAttribution] payload comes from. [wireValue] is the `provider` sent to Snag. */
 enum class SnagAttributionProvider(val wireValue: String) {
     /** AppsFlyer's `onConversionDataSuccess` conversion data. */
