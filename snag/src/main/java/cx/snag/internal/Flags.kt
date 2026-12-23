@@ -94,11 +94,16 @@ internal class FlagStore(
 
     // --- reads --------------------------------------------------------------------------------------------------
 
-    /** The cached entry for [key], recording `snag_flag_exposed` the first time it's read this session. */
-    fun read(key: String): FlagValue? {
+    /**
+     * The cached value for [key] through [convert] (null = not cached, or the type doesn't match). Records
+     * `snag_flag_exposed` the first time per session a read returns something; a read that falls back to the default
+     * records nothing.
+     */
+    fun <T> read(key: String, convert: (FlagValue) -> T?): T? {
         val f = snapshot.flags[key] ?: return null
+        val v = convert(f) ?: return null
         expose(key, f.variant)
-        return f
+        return v
     }
 
     private fun expose(key: String, variant: String?) {

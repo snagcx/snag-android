@@ -176,7 +176,8 @@ listener.close()
 Snag.refreshFlags { result -> /* values after the fetch, or the error; the cache is kept on failure */ }
 ```
 
-The first read of each flag in a session records `snag_flag_exposed` (flag and variant), so experiments can compare
+The first read of each flag in a session that returns its value (not a default) records `snag_flag_exposed` (flag
+and variant), so experiments can compare
 variants. `Snag.flags()` returns every value without recording exposures. Signing out or identifying as another user
 clears the previous user's values before fetching new ones.
 

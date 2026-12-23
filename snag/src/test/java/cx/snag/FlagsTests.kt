@@ -157,22 +157,53 @@ class FlagsTests {
         again.shutdown()
     }
 
-    @Test fun exposureOncePerKeyPerSession() {
+    @Test fun exposureOncePerKeyPerSessionOnlyWhenTheCachedValueIsUsed() {
         val e = env()
         e.core.beginAnalyticsSession()
-        fetch(e)
+        fetch(e, body = values + """, "nv": {"value": 5}""")
         Snag.flags() // never an exposure
-        assertTrue(Snag.flag("b"))
-        Snag.flag("b"); Snag.config("b", false); Snag.flagVariant("b")
-        Snag.config("s", "x"); Snag.config("s", 0) // type mismatch still counts as a read of a cached key
+        // Type mismatches fall back to the default and record nothing; nor do misses or empty variant/JSON reads.
+        assertEquals("x", Snag.config("i", "x")); assertFalse(Snag.flag("s")); assertEquals(0, Snag.config("d", 0))
+        assertNull(Snag.configJson("s")); assertNull(Snag.configJson("nul")); assertNull(Snag.flagVariant("nv"))
         Snag.config("missing", "x"); Snag.configJson("missing"); Snag.flagVariant("missing")
         Snag.track("marker")
         eventually { block { e.core.queue.flush() }; assertTrue(sent(e).any { it["name"]!!.jsonPrimitive.content == "marker" }) }
-        assertEquals(listOf("b" to "on", "s" to "v2"), exposures(e, 2))
+        assertEquals(emptyList<Pair<String, String?>>(), exposures(e, 0))
+        // Reads that return the cached value: once per key.
+        assertTrue(Snag.flag("b"))
+        Snag.flag("b"); Snag.config("b", false); Snag.flagVariant("b")
+        Snag.config("s", "x"); Snag.config("s", "x")
+        assertTrue(Snag.configJson("obj") is JSONObject)
+        assertEquals(5, Snag.config("nv", 0)) // no variant: sent as null
+        assertEquals(listOf("b" to "on", "s" to "v2", "obj" to "v1", "nv" to null), exposures(e, 4))
         // A new analytics session: each key is exposed again, once.
         e.core.beginAnalyticsSession()
         Snag.flag("b"); Snag.flag("b")
-        assertEquals(listOf("b" to "on", "s" to "v2", "b" to "on"), exposures(e, 3))
+        assertEquals(listOf("b" to "on", "s" to "v2", "obj" to "v1", "nv" to null, "b" to "on"), exposures(e, 5))
+    }
+
+    @Test fun exposuresResetWhenTheUserChanges() {
+        val e = env()
+        e.core.beginAnalyticsSession()
+        fetch(e)
+        Snag.flag("b")
+        assertEquals(1, exposures(e, 1).size)
+        // Logout in the same analytics session: the new user's first read is recorded.
+        e.api.enqueue("GET /v1/sdk/flags", flagsResponse(e, "e2"))
+        block { e.core.logout() }
+        eventually { assertEquals("e2", e.core.flags.snapshot.etag) }
+        Snag.flag("b"); Snag.flag("b")
+        assertEquals(2, exposures(e, 2).size)
+        // Identify as u1 (merges the anonymous user: no reset), then as u2 (a different user: reset).
+        e.api.enqueue("GET /v1/sdk/flags", flagsResponse(e, "e3"))
+        block { e.core.identify("u1", null, null) }
+        eventually { assertEquals("e3", e.core.flags.snapshot.etag) }
+        Snag.flag("b")
+        e.api.enqueue("GET /v1/sdk/flags", flagsResponse(e, "e4"))
+        block { e.core.identify("u2", null, null) }
+        eventually { assertEquals("e4", e.core.flags.snapshot.etag) }
+        Snag.flag("b"); Snag.flag("b")
+        assertEquals(List(3) { "b" to "on" }, exposures(e, 3))
     }
 
     @Test fun identifyingAsAnotherUserClearsValuesBeforeFetching() {

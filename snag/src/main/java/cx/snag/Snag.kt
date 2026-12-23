@@ -290,7 +290,7 @@ object Snag {
 
     /** The variant served for [key] (`on`, `off`, `v2`, `override`, `default`, …), or null when it isn't cached. */
     @JvmStatic
-    fun flagVariant(key: String): String? = try { core?.flags?.read(key)?.variant } catch (e: Throwable) {
+    fun flagVariant(key: String): String? = try { core?.flags?.read(key) { it.variant } } catch (e: Throwable) {
         Log.w { "Snag.flagVariant failed (ignored): ${e.javaClass.simpleName}" }; null
     }
 
@@ -330,8 +330,8 @@ object Snag {
         }
     }
 
-    private inline fun <T> readFlag(key: String, default: T, convert: (JSONValue) -> T?): T = try {
-        core?.flags?.read(key)?.let { convert(it.value) } ?: default
+    private inline fun <T> readFlag(key: String, default: T, crossinline convert: (JSONValue) -> T?): T = try {
+        core?.flags?.read(key) { convert(it.value) } ?: default
     } catch (e: Throwable) {
         Log.w { "Snag couldn't read flag $key (ignored): ${e.javaClass.simpleName}" }; default
     }
