@@ -77,6 +77,9 @@ internal class SnagCore(
     val attribution = AttributionReporter(api, kv, identity.ns)
     /** Referrals (`Snag.referrals`); `referrals.installReferrer` is set by the Android layer when the library is present. */
     val referrals = cx.snag.ReferralManager(this, identity)
+    /** Feature flags and remote config (`Snag.flag`, `Snag.config`, …): last response cached per app key. */
+    val flags = FlagStore(api, kv, identity.ns, { identity.userId }, { sdkConfig.enabled }, { sessionId },
+        { name, props -> record(name, props) }, { values -> main { cx.snag.Snag.notifyFlagsChanged(values) } })
 
     private val _sessionChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
     /** Emits after identify/logout finish (a different user may be signed in). */
@@ -196,6 +199,7 @@ internal class SnagCore(
             observePurchases()
             scope.launch { attribution.flush() } // anything pending from setAttribution (this or an earlier launch)
             scope.launch { referrals.claimInstallReferrerOnce() } // first launch: the Play Install Referrer's invite code
+            scope.launch { flags.refreshQuietly() } // session start
             inApp.refresh()
             if (foreground) realtime.start()
         } catch (e: Exception) {
@@ -213,6 +217,7 @@ internal class SnagCore(
         scope.launch {
             if (System.currentTimeMillis() - lastOpen < SESSION_GAP_MS && session.token != null) {
                 realtime.start(); inApp.refresh()
+                flags.refreshIfDue() // openSession() fetches flags itself
             } else openSession()
         }
     }
@@ -243,15 +248,18 @@ internal class SnagCore(
     // --- identity ---------------------------------------------------------------------------------------------
     suspend fun identify(userId: String, userHash: String?, traits: cx.snag.SnagTraits?): SnagUser {
         val switching = identity.userId != null && identity.userId != userId
+        if (switching) flags.clearForUserChange() // never show the old user's values to the new one
         val u = session.identify(userId, userHash, traits)
         if (switching) identity.pushToken?.let { registerPush(it) } // the push token moves to the new user
         observePurchases()
         realtime.restart()
+        scope.launch { flags.refreshQuietly() }
         _sessionChanges.tryEmit(Unit)
         return u
     }
 
     suspend fun logout() {
+        flags.clearForUserChange()
         queue.flush()
         runCatching { api.request("DELETE", "sdk/push-token") }
         session.reset()
@@ -259,11 +267,13 @@ internal class SnagCore(
         setUnread(0)
         realtime.restart()
         identity.pushToken?.let { registerPush(it) }
+        scope.launch { flags.refreshQuietly() }
         _sessionChanges.tryEmit(Unit)
     }
 
     suspend fun deleteUser() {
         api.request("DELETE", "sdk/user/delete")
+        flags.clearForUserChange()
         queue.clear()
         realtime.stop()
         session.reset()
@@ -271,6 +281,7 @@ internal class SnagCore(
         setUnread(0)
         identity.pushToken?.let { registerPush(it) }
         if (foreground) realtime.start()
+        scope.launch { flags.refreshQuietly() }
         _sessionChanges.tryEmit(Unit)
     }
 

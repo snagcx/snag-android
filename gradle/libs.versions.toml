@@ -12,6 +12,7 @@ billing = "7.1.1"
 playReview = "2.0.2"
 installReferrer = "2.2"
 junit = "4.13.2"
+orgJson = "20240303"
 androidxJunit = "1.2.1"
 androidxTest = "1.6.1"
 composeUiTest = "1.7.6"
@@ -38,6 +39,7 @@ play-billing = { module = "com.android.billingclient:billing-ktx", version.ref =
 install-referrer = { module = "com.android.installreferrer:installreferrer", version.ref = "installReferrer" }
 play-review = { module = "com.google.android.play:review-ktx", version.ref = "playReview" }
 junit = { module = "junit:junit", version.ref = "junit" }
+org-json = { module = "org.json:json", version.ref = "orgJson" }
 androidx-junit = { module = "androidx.test.ext:junit", version.ref = "androidxJunit" }
 androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidxTest" }
 androidx-test-core = { module = "androidx.test:core", version.ref = "androidxTest" }

@@ -155,6 +155,31 @@ network, pass the amount in major units: `Snag.trackAdRevenue(BigDecimal("0.0021
 AdRevenuePrecision.ESTIMATED, network = "applovin", format = "interstitial")`. The SDK doesn't depend on Google Mobile
 Ads. Calls with a value of zero or less, or no currency, are ignored with a warning.
 
+### Feature flags and remote config
+
+Flags are created in the Snag dashboard and evaluated by Snag for each user. The SDK fetches this user's values at
+session start, after `identify`/`logout`, and on foreground when they're due, and keeps the last ones on the device, so
+reads are instant, work offline and never throw. Before the first fetch, for unknown keys, or when the type doesn't
+match the default's, you get the default.
+
+```kotlin
+if (Snag.flag("new_onboarding")) showNewOnboarding()                // bool flag, default false
+
+val title = Snag.config("paywall_copy", "Start your free trial")    // String, Int, Long, Double or Boolean
+val maxSkips = Snag.config("max_skips", 3)
+val layout = Snag.configJson("home_layout") as? JSONObject          // JSONObject, JSONArray or null
+val variant = Snag.flagVariant("paywall_copy")                      // "v2", "on", … or null
+
+val listener = Snag.addFlagsListener { values -> applyTheme(values) } // main thread, when a fetch changes values
+listener.close()
+
+Snag.refreshFlags { result -> /* values after the fetch, or the error; the cache is kept on failure */ }
+```
+
+The first read of each flag in a session records `snag_flag_exposed` (flag and variant), so experiments can compare
+variants. `Snag.flags()` returns every value without recording exposures. Signing out or identifying as another user
+clears the previous user's values before fetching new ones.
+
 ### Attribution from AppsFlyer, Adjust or Branch
 
 Pass your attribution provider's answer to Snag so the dashboard's channel report knows which ad network (Meta,

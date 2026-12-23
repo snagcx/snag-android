@@ -12,6 +12,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import cx.snag.internal.DeviceInfo
+import cx.snag.internal.FlagStore
 import cx.snag.internal.KeystoreSecretStore
 import cx.snag.internal.Log
 import cx.snag.internal.PrefsStore
@@ -21,8 +22,10 @@ import cx.snag.ui.OverlayPresenter
 import cx.snag.ui.SnagActivity
 import cx.snag.ui.SnagNotifications
 import kotlinx.coroutines.launch
+import java.io.Closeable
 import java.io.File
 import java.math.BigDecimal
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * In-app support and engagement for Android subscription apps.
@@ -250,6 +253,88 @@ object Snag {
         network: String = "admob",
     ) = trackAdRevenue(BigDecimal.valueOf(valueMicros).movePointLeft(6), currency, AdRevenuePrecision.fromAdMob(precisionType),
         network, format, adUnitId, placement)
+
+    // --- feature flags and remote config ----------------------------------------------------------------------
+    // Values come from the last `GET /v1/sdk/flags` response, cached on the device (backend docs/FEATURE_FLAGS.md).
+    // Reads never block or throw: before the first fetch ever completes, for unknown keys, or when the cached value's
+    // JSON type doesn't match the default's, they return the default. The first read of each key per session records
+    // `snag_flag_exposed` so experiments can group by variant.
+
+    /** A feature flag (a `bool` flag): the cached value, or [default]. */
+    @JvmStatic @JvmOverloads
+    fun flag(key: String, default: Boolean = false): Boolean = readFlag(key, default) { FlagStore.boolOf(it) }
+
+    /** A `string` remote config value, or [default]. */
+    @JvmStatic
+    fun config(key: String, default: String): String = readFlag(key, default) { FlagStore.stringOf(it) }
+
+    /** A `number` remote config value that is integral and fits in an Int, or [default]. */
+    @JvmStatic
+    fun config(key: String, default: Int): Int = readFlag(key, default) { FlagStore.intOf(it) }
+
+    /** A `number` remote config value that is integral and fits in a Long, or [default]. */
+    @JvmStatic
+    fun config(key: String, default: Long): Long = readFlag(key, default) { FlagStore.longOf(it) }
+
+    /** A `number` remote config value (any number), or [default]. */
+    @JvmStatic
+    fun config(key: String, default: Double): Double = readFlag(key, default) { FlagStore.doubleOf(it) }
+
+    /** A `bool` value read as config (same as [flag]), or [default]. */
+    @JvmStatic
+    fun config(key: String, default: Boolean): Boolean = readFlag(key, default) { FlagStore.boolOf(it) }
+
+    /** A `json` remote config value: a new `JSONObject` or `JSONArray` on each call, or null. */
+    @JvmStatic
+    fun configJson(key: String): Any? = readFlag(key, null) { FlagStore.jsonOf(it) }
+
+    /** The variant served for [key] (`on`, `off`, `v2`, `override`, `default`, …), or null when it isn't cached. */
+    @JvmStatic
+    fun flagVariant(key: String): String? = try { core?.flags?.read(key)?.variant } catch (e: Throwable) {
+        Log.w { "Snag.flagVariant failed (ignored): ${e.javaClass.simpleName}" }; null
+    }
+
+    /**
+     * Every cached value by key: String, Boolean, Int/Long/Double, `JSONObject`/`JSONArray` or null. Doesn't record
+     * exposures. Empty before the first fetch.
+     */
+    @JvmStatic
+    fun flags(): Map<String, Any?> = try { core?.flags?.all() ?: emptyMap() } catch (e: Throwable) {
+        Log.w { "Snag.flags failed (ignored): ${e.javaClass.simpleName}" }; emptyMap()
+    }
+
+    /**
+     * Fetch the flags now (Snag also fetches at session start, after identify/logout, and on foreground once the
+     * server's `check_again_in` has passed). Completion gets the values after the fetch, or the error (cache kept).
+     */
+    @JvmStatic @JvmOverloads
+    fun refreshFlags(completion: ((Result<Map<String, Any?>>) -> Unit)? = null) = run(completion) { flags.refresh() }
+
+    /**
+     * Called on the main thread with every value (as [flags]) when a fetch brings different values. Not called for
+     * the values loaded from the device at launch. Close the returned handle to stop listening.
+     */
+    @JvmStatic
+    fun addFlagsListener(listener: (Map<String, Any?>) -> Unit): Closeable {
+        val entry = FlagsListener(listener)
+        flagsListeners += entry
+        return Closeable { flagsListeners.remove(entry) }
+    }
+
+    private class FlagsListener(val block: (Map<String, Any?>) -> Unit)
+    private val flagsListeners = CopyOnWriteArrayList<FlagsListener>()
+
+    internal fun notifyFlagsChanged(values: Map<String, Any?>) {
+        flagsListeners.forEach { l ->
+            try { l.block(values) } catch (e: Throwable) { Log.e { "A Snag flags listener threw (ignored): ${e.javaClass.simpleName}: ${e.message}" } }
+        }
+    }
+
+    private inline fun <T> readFlag(key: String, default: T, convert: (JSONValue) -> T?): T = try {
+        core?.flags?.read(key)?.let { convert(it.value) } ?: default
+    } catch (e: Throwable) {
+        Log.w { "Snag couldn't read flag $key (ignored): ${e.javaClass.simpleName}" }; default
+    }
 
     // --- push -------------------------------------------------------------------------------------------------
 

@@ -1,5 +1,10 @@
 ## Unreleased
 
+* Feature flags and remote config: `Snag.flag(key, default)`, `Snag.config(key, default)` (String, Int, Long, Double,
+  Boolean), `Snag.configJson(key)` (`JSONObject`/`JSONArray`), `Snag.flagVariant(key)`, `Snag.flags()`,
+  `Snag.refreshFlags(...)` and `Snag.addFlagsListener { }` (returns a `Closeable`). Values come from
+  `GET /v1/sdk/flags`, cached per app key so reads never block; fetched at session start, after identify/logout and on
+  foreground once `check_again_in` has passed. The first read of each flag per session records `snag_flag_exposed`.
 * Ad revenue: `Snag.trackAdRevenue(...)` records what one ad impression earned (reserved event `snag_ad_revenue`), so
   the dashboard shows ad revenue next to subscriptions and in-app purchases. Takes a `BigDecimal` value, or AdMob's
   `AdValue` fields directly (`valueMicros`, `currencyCode`, `precisionType`; converted exactly). New
