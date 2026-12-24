@@ -1,6 +1,7 @@
 package cx.snag.internal
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.os.Build
 import androidx.core.os.LocaleListCompat
 import cx.snag.BuildConfig
@@ -18,6 +19,26 @@ internal object DeviceInfo {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""
     } catch (_: Exception) { "" }
 
+    private val STORE_INSTALLERS = setOf(
+        "com.android.vending", "com.amazon.venezia", "com.sec.android.app.samsungapps", "com.huawei.appmarket",
+    )
+
+    /** "debug" for debuggable builds, "store" when a store installed the app, else "test" (sideloaded, Firebase App
+     *  Distribution and similar). Play's internal and closed testing tracks install through Play, so they're "store". */
+    fun buildType(debuggable: Boolean, installer: String?): String = when {
+        debuggable -> "debug"
+        installer != null && installer in STORE_INSTALLERS -> "store"
+        else -> "test"
+    }
+
+    private fun installer(context: Context): String? = try {
+        if (Build.VERSION.SDK_INT >= 30) {
+            context.packageManager.getInstallSourceInfo(context.packageName).installingPackageName
+        } else {
+            @Suppress("DEPRECATION") context.packageManager.getInstallerPackageName(context.packageName)
+        }
+    } catch (_: Exception) { null }
+
     fun collect(context: Context, deviceId: String?): JsonObject {
         val locale = LocaleListCompat.getAdjustedDefault()[0] ?: Locale.getDefault()
         val appVersion = try {
@@ -32,6 +53,8 @@ internal object DeviceInfo {
             put("model", "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(100))
             put("os_version", "Android ${Build.VERSION.RELEASE}".take(50))
             put("app_version", appVersion.take(50))
+            put("build_type", buildType(
+                (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0, installer(context)))
             put("sdk_version", sdkVersion)
             put("locale", locale.toLanguageTag().take(20))
             put("timezone", TimeZone.getDefault().id.take(60))

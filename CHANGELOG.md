@@ -1,3 +1,9 @@
+## Unreleased
+
+* Sessions report the build type: `debug` (debuggable), `store` (installed by Google Play or another store,
+  including Play's testing tracks) or `test` (sideloaded, Firebase App Distribution), so segments, flag rules and
+  workflows can target test builds.
+
 ## 0.2.0 — 2026-12-23
 
 * Feature flags and remote config: `Snag.flag(key, default)`, `Snag.config(key, default)` (String, Int, Long, Double,
