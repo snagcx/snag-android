@@ -4,6 +4,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     `maven-publish`
+    signing
 }
 
 val sdkVersion = "0.2.1"
@@ -34,7 +35,7 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     testOptions { unitTests.isReturnDefaultValues = true }
-    publishing { singleVariant("release") { withSourcesJar() } }
+    publishing { singleVariant("release") { withSourcesJar(); withJavadocJar() } }
 }
 
 // cx.snag:snag-android. `./gradlew :snag:publishReleasePublicationToFlutterPluginRepository` copies it into the
@@ -55,6 +56,11 @@ publishing {
             name = "reactNativePackage"
             url = uri(rootDir.resolve("../react-native-sdk/android/maven"))
         }
+        // Staging for a Maven Central upload (scripts/central-bundle.sh signs, checksums and zips it).
+        maven {
+            name = "central"
+            url = uri(rootDir.resolve("build/central"))
+        }
     }
     publications {
         register<MavenPublication>("release") {
@@ -69,6 +75,16 @@ publishing {
             }
             afterEvaluate { from(components["release"]) }
         }
+    }
+}
+
+// Maven Central requires signed artifacts. Only with -PsignWithGpg (uses the local `gpg` and its default key), so
+// the github / Flutter / React Native publications stay unsigned as before.
+signing {
+    isRequired = providers.gradleProperty("signWithGpg").isPresent
+    if (isRequired) {
+        useGpgCmd()
+        sign(publishing.publications["release"])
     }
 }
 
