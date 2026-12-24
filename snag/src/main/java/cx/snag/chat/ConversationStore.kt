@@ -46,8 +46,16 @@ class ConversationStore internal constructor(private val core: SnagCore, convers
     private var typingClear: Job? = null
 
     private var listener: Job? = null
+    private var sessionListener: Job? = null
+    /** The identity this thread belongs to; after a logout or user switch it starts over as a new conversation. */
+    @Volatile private var generation = core.session.generation
+    /** Held while the first message creates the conversation, so a second quick message joins it. */
+    private val createLock = kotlinx.coroutines.sync.Mutex()
 
     init {
+        sessionListener = core.scope.launch {
+            core.sessionChanges.collect { if (core.session.generation != generation) userChanged() }
+        }
         listener = core.scope.launch {
             core.realtime.events.collect { e ->
                 val id = _state.value.conversationId
@@ -71,24 +79,34 @@ class ConversationStore internal constructor(private val core: SnagCore, convers
         }
     }
 
+    private fun userChanged() {
+        generation = core.session.generation
+        synchronized(messages) { messages.clear(); pending.clear(); pendingAttachments.clear() }
+        typingStop?.cancel(); typingSent = false
+        _state.value = State()
+    }
+
     /** Stop listening for updates (call when the thread's screen goes away). */
     fun close() {
         stopTyping()
+        sessionListener?.cancel()
         listener?.cancel()
         typingClear?.cancel()
     }
 
     fun load() {
         val id = _state.value.conversationId ?: return
+        val g = generation
         core.scope.launch {
             _state.update { it.copy(isLoading = messages.isEmpty()) }
             try {
                 // coroutineScope keeps a failed request inside this try (a bare async would cancel the parent and escape it).
                 val (c, m) = kotlinx.coroutines.coroutineScope {
-                    val conv = async { core.api.request("GET", "sdk/conversations/$id") as? JsonObject }
-                    val msgs = async { core.api.request("GET", "sdk/conversations/$id/messages?limit=50") as? JsonObject }
+                    val conv = async { core.api.request("GET", "sdk/conversations/${id.pathSegment()}") as? JsonObject }
+                    val msgs = async { core.api.request("GET", "sdk/conversations/${id.pathSegment()}/messages?limit=50") as? JsonObject }
                     conv.await()?.let { SnagConversation.from(it) } to msgs.await()
                 }
+                if (g != generation) return@launch
                 merge(m?.arrAt("data")?.mapNotNull { it.obj()?.let(SnagMessage::from) } ?: emptyList())
                 _state.update { it.copy(conversation = c ?: it.conversation, hasMore = m?.bool("has_more") ?: false, isLoading = false, error = null) }
                 if (visible) markRead()
@@ -104,7 +122,7 @@ class ConversationStore internal constructor(private val core: SnagCore, convers
         val oldest = synchronized(messages) { messages.values.minWithOrNull(compareBy({ it.createdAt }, { it.id })) } ?: return
         core.scope.launch {
             try {
-                val m = core.api.request("GET", "sdk/conversations/$id/messages?limit=50&before=${oldest.id}") as? JsonObject
+                val m = core.api.request("GET", "sdk/conversations/${id.pathSegment()}/messages?limit=50&before=${oldest.id.queryValue()}") as? JsonObject
                 merge(m?.arrAt("data")?.mapNotNull { it.obj()?.let(SnagMessage::from) } ?: emptyList())
                 _state.update { it.copy(hasMore = m?.bool("has_more") ?: false) }
             } catch (e: Exception) { _state.update { it.copy(error = e.message) } }
@@ -163,7 +181,7 @@ class ConversationStore internal constructor(private val core: SnagCore, convers
         val id = _state.value.conversationId ?: return
         core.scope.launch {
             val r = runCatching {
-                core.api.request("POST", "sdk/conversations/$id/csat", buildJsonObject { put("rating", rating); put("comment", comment) })
+                core.api.request("POST", "sdk/conversations/${id.pathSegment()}/csat", buildJsonObject { put("rating", rating); put("comment", comment) })
                 _state.update { s -> s.copy(conversation = s.conversation?.copy(csatRating = rating)) }
                 Unit
             }
@@ -172,6 +190,7 @@ class ConversationStore internal constructor(private val core: SnagCore, convers
     }
 
     private fun deliver(p: PendingMessage) {
+        val g = generation
         core.scope.launch {
             try {
                 val att = synchronized(messages) { pendingAttachments[p.id] }
@@ -182,14 +201,19 @@ class ConversationStore internal constructor(private val core: SnagCore, convers
                 val body = buildJsonObject {
                     put("body", p.body); put("client_id", p.id); put("attachment_ids", JsonArray(ids.map { JsonPrimitive(it) }))
                 }
-                val id = _state.value.conversationId
-                val res = if (id != null) core.api.request("POST", "sdk/conversations/$id/messages", body) as? JsonObject
-                else core.api.request("POST", "sdk/conversations", body) as? JsonObject
-                val msg = if (id != null) res?.let(SnagMessage::from) else {
+                // The first message creates the conversation; one sent meanwhile waits and joins it.
+                createLock.lock()
+                val existing = _state.value.conversationId
+                if (existing != null) createLock.unlock()
+                val msg = if (existing != null) {
+                    (core.api.request("POST", "sdk/conversations/${existing.pathSegment()}/messages", body) as? JsonObject)?.let(SnagMessage::from)
+                } else try {
+                    val res = core.api.request("POST", "sdk/conversations", body) as? JsonObject
                     val conv = res?.let(SnagConversation::from)
-                    if (conv != null) _state.update { it.copy(conversationId = conv.id, conversation = conv) }
+                    if (conv != null && g == generation) _state.update { it.copy(conversationId = conv.id, conversation = conv) }
                     res?.objAt("message")?.let(SnagMessage::from)
-                }
+                } finally { createLock.unlock() }
+                if (g != generation) return@launch // the user changed: this thread was cleared
                 synchronized(messages) { pendingAttachments.remove(p.id) }
                 if (msg != null) merge(listOf(msg)) else discard(p.id)
             } catch (e: Exception) {
@@ -223,7 +247,7 @@ class ConversationStore internal constructor(private val core: SnagCore, convers
         val id = _state.value.conversationId ?: return
         val hasAgent = synchronized(messages) { messages.values.any { it.author.type != SnagAuthorType.USER } }
         if (!hasAgent) return
-        core.scope.launch { runCatching { core.api.request("POST", "sdk/conversations/$id/read") } }
+        core.scope.launch { runCatching { core.api.request("POST", "sdk/conversations/${id.pathSegment()}/read") } }
         _state.update { s -> s.copy(conversation = s.conversation?.copy(unreadCount = 0)) }
     }
 }

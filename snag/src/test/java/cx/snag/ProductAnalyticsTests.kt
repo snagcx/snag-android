@@ -152,7 +152,8 @@ class ProductAnalyticsTests {
         e.core.applyConfig(e.core.sdkConfig.copy(enabled = true))
         assertNotNull(e.core.sessionId)
         assertNotEquals(before, e.core.sessionId)
-        eventually { assertEquals(1, e.core.queue.snapshot().count { it.name == "app_opened" }) }
+        // Queued, or already sent by the session the re-enable opens.
+        eventually { assertEquals(1, e.core.queue.snapshot().count { it.name == "app_opened" } + sent(e).count { it.name() == "app_opened" }) }
     }
 
     @Test fun oldQueuedEventsWithoutContextStillLoadAndSend() {

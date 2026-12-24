@@ -46,8 +46,8 @@ internal class PurchaseReporter(
         private val keysSerializer = ListSerializer(String.serializer())
     }
 
-    /** Query the store and report everything new for the current user. */
-    suspend fun sync() {
+    /** Query the store and report everything new for the current user. [explicit]: a restore the user asked for. */
+    suspend fun sync(explicit: Boolean = false) {
         val src = source ?: return Log.d { "Purchase sync skipped: Google Play Billing isn't in this app" }
         val userId = currentUserId() ?: return Log.d { "Purchase sync skipped: no Snag session yet" }
         val list = try {
@@ -59,21 +59,23 @@ internal class PurchaseReporter(
             Log.w { "Couldn't read Google Play purchases: ${e.javaClass.simpleName}: ${e.message}" }
             return
         }
-        report(userId, list)
+        report(userId, list, explicit)
     }
 
     /** Report [purchases] for [userId] (purchases not in PURCHASED state and already-reported ones are skipped). */
-    suspend fun report(userId: String, purchases: List<StorePurchase>) = lock.withLock {
+    suspend fun report(userId: String, purchases: List<StorePurchase>, explicit: Boolean = false) = lock.withLock {
         for (p in purchases) {
             if (!p.purchased || p.purchaseToken.isEmpty() || p.productId.isEmpty()) continue
             if (currentUserId() != userId) { Log.d { "Purchase sync stopped: the Snag user changed" }; return@withLock }
             val key = "$userId:${p.purchaseToken}"
-            if (key in reported()) continue
+            if (!explicit && key in reported()) continue
             val body = buildJsonObject {
                 put("store", "google_play")
                 put("purchase_token", p.purchaseToken)
                 put("product_id", p.productId)
                 p.orderId?.takeIf { it.isNotEmpty() }?.let { put("order_id", it) }
+                // Backend: only an explicit report may move a subscription away from an identified owner.
+                if (explicit) put("explicit", true)
             }
             try {
                 api.request("POST", "sdk/purchases", body)

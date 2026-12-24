@@ -28,6 +28,7 @@ class MessengerStore internal constructor(private val core: SnagCore) {
     }
 
     private val jobs = mutableListOf<kotlinx.coroutines.Job>()
+    @Volatile private var shownGeneration = core.session.generation
 
     init {
         jobs += core.scope.launch {
@@ -44,7 +45,16 @@ class MessengerStore internal constructor(private val core: SnagCore) {
                 }
             }
         }
-        jobs += core.scope.launch { core.sessionChanges.collect { refresh() } }
+        jobs += core.scope.launch {
+            core.sessionChanges.collect {
+                // Another user (or a logout): never show the previous user's conversations, even while loading.
+                if (core.session.generation != shownGeneration) {
+                    shownGeneration = core.session.generation
+                    _state.value = State(settings = core.session.settings, user = core.session.user, isLoading = true)
+                }
+                refresh()
+            }
+        }
     }
 
     /** Stop listening for updates (call when the screen using this store goes away). */
@@ -53,8 +63,10 @@ class MessengerStore internal constructor(private val core: SnagCore) {
     fun refresh() {
         core.scope.launch {
             if (_state.value.conversations.isEmpty()) _state.update { it.copy(isLoading = true) }
+            val g = core.session.generation
             try {
                 val list = core.listConversations()
+                if (g != core.session.generation) return@launch // fetched for a user who has since signed out
                 core.setUnread(list.sumOf { it.unreadCount })
                 _state.update {
                     it.copy(conversations = list.sortedByDescending { c -> c.sortDate }, settings = core.session.settings,

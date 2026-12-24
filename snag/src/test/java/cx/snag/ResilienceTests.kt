@@ -69,9 +69,11 @@ class ResilienceTests {
     }
 
     private fun assertOutageResults(results: Map<String, Result<*>>) {
-        for (name in listOf("identify", "setTraits", "setAttributes", "logout", "offer", "helpHome", "searchArticles", "article", "messenger")) {
+        for (name in listOf("identify", "setTraits", "setAttributes", "offer", "helpHome", "searchArticles", "article", "messenger")) {
             assertTrue("$name should fail", results[name]!!.isFailure)
         }
+        // Logout takes effect locally even during an outage (0.2.2).
+        assertTrue("logout should succeed locally", results["logout"]!!.isSuccess)
         assertEquals(false, results["flush"]!!.getOrNull()) // flush completes with "not empty"
     }
 

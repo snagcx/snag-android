@@ -34,10 +34,24 @@ internal class InAppCoordinator(private val core: SnagCore) {
     private val queue = ArrayDeque<SnagInAppMessage>()
     @Volatile var current: SnagInAppMessage? = null; private set
     var gapMillis = 600L
+    /** Bumped per presentation and on a user change: an outcome or refresh for an older one is ignored. */
+    private var presentation = 0
+    @Volatile private var userEpoch = 0
+    /** Injectable clock for expiry checks. */
+    var now: () -> Instant = { Instant.now() }
+
+    /** Logout or user switch: drop the previous user's queued messages and ignore outcomes still to come. */
+    fun userChanged() = core.main {
+        userEpoch += 1
+        presentation += 1
+        queue.clear()
+        seen.clear()
+        current = null
+    }
 
     fun receive(list: List<SnagInAppMessage>) {
         core.main {
-            val now = Instant.now()
+            val now = now()
             for (m in list) {
                 if (m.id in seen) continue
                 if (m.expiresAt != null && !m.expiresAt.isAfter(now)) continue
@@ -54,17 +68,23 @@ internal class InAppCoordinator(private val core: SnagCore) {
             if (current != null || Snag.inAppMessagesPaused) return@main
             val p = presenter ?: return@main
             val m = queue.removeFirstOrNull() ?: return@main
+            // It may have expired while waiting behind another message.
+            if (m.expiresAt != null && !m.expiresAt.isAfter(now())) continue
             if (Snag.shouldShowInAppMessage?.invoke(m) == false) { seen -= m.id; continue }
             current = m
+            val token = ++presentation
             report(m, "shown")
             var done = false
-            val ok = p.present(m) { outcome -> if (!done) { done = true; finished(m, outcome) } }
-            if (!ok && !done) { done = true; finished(m, InAppOutcome.Dismissed) }
+            val finish = { outcome: InAppOutcome ->
+                core.main { if (!done && token == presentation) { done = true; finished(m, outcome, token) } }
+            }
+            val ok = p.present(m) { outcome -> finish(outcome) }
+            if (!ok && !done && token == presentation) { done = true; finished(m, InAppOutcome.Dismissed, token) }
             return@main
         }
     }
 
-    private fun finished(m: SnagInAppMessage, outcome: InAppOutcome) {
+    private fun finished(m: SnagInAppMessage, outcome: InAppOutcome, token: Int) {
         when (outcome) {
             is InAppOutcome.Clicked -> {
                 report(m, "clicked", outcome.index)
@@ -84,21 +104,25 @@ internal class InAppCoordinator(private val core: SnagCore) {
         }
         core.scope.launch {
             delay(gapMillis)
-            core.main { current = null; showNext() }
+            core.main { if (token == presentation) { current = null; showNext() } }
         }
     }
 
     private fun report(m: SnagInAppMessage, type: String, index: Int? = null) {
         core.scope.launch {
             try {
-                core.api.request("POST", "sdk/inapp/${m.id}/events", buildJsonObject { put("type", type); index?.let { put("button_index", it) } })
+                core.api.request("POST", "sdk/inapp/${m.id.pathSegment()}/events", buildJsonObject { put("type", type); index?.let { put("button_index", it) } })
             } catch (e: Exception) { Log.w { "Couldn't report in-app $type: ${e.message}" } }
         }
     }
 
     suspend fun refresh() {
         try {
+            val epoch = userEpoch
+            val g = core.session.generation
             val res = core.api.request("GET", "sdk/inapp")?.obj()
+            // Fetched for a user who has since signed out: not theirs to show.
+            if (epoch != userEpoch || g != core.session.generation) return
             receive(res?.arrAt("data")?.mapNotNull { it.obj()?.let(SnagInAppMessage::parse) } ?: emptyList())
         } catch (e: Exception) { Log.w { "Couldn't fetch in-app messages: ${e.message}" } }
     }

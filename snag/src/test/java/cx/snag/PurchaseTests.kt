@@ -49,7 +49,7 @@ class PurchaseTests {
         assertEquals(TOKEN, Snag.appAccountToken)
         // Empty string decodes as null.
         e.api.enqueue("POST /v1/sdk/identify", e.api.json(200, """{"token":"t","user":{"id":"eu_2","user_id":"u","app_account_token":""}}"""))
-        block { e.core.session.identify("u", null, null) }
+        block { e.core.identify("u", null, null) }
         assertNull(Snag.appAccountToken)
     }
 

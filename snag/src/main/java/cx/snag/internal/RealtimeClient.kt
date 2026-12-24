@@ -37,6 +37,8 @@ internal class RealtimeClient(
 
     @Volatile var isConnected = false; private set
     @Volatile private var socket: WebSocket? = null
+    /** Identifies the live connection; a stopped one's messages are ignored. */
+    @Volatile private var connection: Any? = null
     private var loop: Job? = null
     private var pinger: Job? = null
     @Volatile private var attempt = 0
@@ -57,18 +59,26 @@ internal class RealtimeClient(
         }
     }
 
-    fun start() {
+    @Synchronized fun start() {
         if (isRunning || !allowed()) return
         loop = scope.launch {
             while (isActive && allowed()) {
                 val closed = kotlinx.coroutines.CompletableDeferred<Int>()
                 try {
+                    val g = session.generation
                     val token = session.ready()
+                    if (session.generation != g || !isActive) break // signed out meanwhile: stop() follows
                     val req = Request.Builder().url(socketUrl(baseUrl, appKey, token)).build()
-                    socket = http.newWebSocket(req, Listener(closed))
+                    val ws = synchronized(this@RealtimeClient) {
+                        if (!isActive) null else Any().let { conn ->
+                            connection = conn
+                            http.newWebSocket(req, Listener(closed, conn)).also { socket = it }
+                        }
+                    } ?: break
                     val code = closed.await()
+                    if (socket === ws) socket = null
                     // 4401 = bad credentials (Channels rejects before accept, which OkHttp sees as a 403 handshake).
-                    if (code == 4401 || code == 403) session.reauthenticate()
+                    if (code == 4401 || code == 403) try { session.reauthenticate(g, token) } catch (_: IdentityChanged) { break }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -82,13 +92,14 @@ internal class RealtimeClient(
         }
     }
 
-    fun stop() {
+    @Synchronized fun stop() {
+        connection = null
         loop?.cancel(); loop = null
         socket?.close(1000, "background"); socket = null
         setDisconnected()
     }
 
-    fun restart() { if (isRunning) { stop(); start() } }
+    @Synchronized fun restart() { if (isRunning) { stop(); start() } }
 
     /** Tests: deliver an event as if it came from the socket. */
     internal fun inject(event: SnagRealtimeEvent, connected: Boolean? = null) {
@@ -107,8 +118,10 @@ internal class RealtimeClient(
         if (isConnected) { isConnected = false; _events.tryEmit(SnagRealtimeEvent.Disconnected) }
     }
 
-    private inner class Listener(private val closed: kotlinx.coroutines.CompletableDeferred<Int>) : WebSocketListener() {
+    private inner class Listener(private val closed: kotlinx.coroutines.CompletableDeferred<Int>, private val conn: Any) : WebSocketListener() {
         override fun onMessage(webSocket: WebSocket, text: String) {
+            // A socket that was stopped (logout, user switch) delivers nothing more: it belonged to the previous user.
+            if (conn !== connection) return
             val o = try { SnagJson.parseToJsonElement(text) as? JsonObject } catch (_: Exception) { null } ?: return
             val type = o.str("type") ?: return
             val data = o.objAt("data") ?: JsonObject(emptyMap())

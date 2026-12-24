@@ -29,7 +29,8 @@ fun jsonOf(value: Any?): JSONValue = when (value) {
     is String -> JsonPrimitive(value)
     is Boolean -> JsonPrimitive(value)
     is Int, is Long, is Short, is Byte -> JsonPrimitive((value as Number).toLong())
-    is Number -> JsonPrimitive(value.toDouble())
+    // NaN and infinity aren't JSON: they'd make the server reject the whole batch.
+    is Number -> value.toDouble().let { if (it.isFinite()) JsonPrimitive(it) else JsonNull }
     is Date -> JsonPrimitive(Instant.ofEpochMilli(value.time).toString())
     is Instant -> JsonPrimitive(value.toString())
     is URL, is URI, is android.net.Uri -> JsonPrimitive(value.toString())
@@ -38,6 +39,13 @@ fun jsonOf(value: Any?): JSONValue = when (value) {
     is Array<*> -> JsonArray(value.map { jsonOf(it) })
     else -> JsonPrimitive(value.toString())
 }
+
+/** One URL path segment: everything but unreserved characters percent-encoded (so `/`, `?`, `#` and spaces stay inside). */
+internal fun String.pathSegment(): String = java.net.URLEncoder.encode(this, "UTF-8").replace("+", "%20")
+    .replace("*", "%2A").replace("%7E", "~")
+
+/** A query-string value, encoded the same way. */
+internal fun String.queryValue(): String = pathSegment()
 
 fun jsonObjectOf(map: Map<String, Any?>): JsonObject = JsonObject(map.mapValues { jsonOf(it.value) })
 

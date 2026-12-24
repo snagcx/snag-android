@@ -24,6 +24,7 @@ import cx.snag.jsonObjectOf
 import cx.snag.nonEmpty
 import cx.snag.obj
 import cx.snag.objAt
+import cx.snag.pathSegment
 import cx.snag.str
 import cx.snag.strOrEmpty
 import kotlinx.coroutines.CoroutineScope
@@ -41,7 +42,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.File
 import java.math.BigDecimal
-import java.net.URLEncoder
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -68,7 +68,7 @@ internal class SnagCore(
     private val queueWriter = Dispatchers.IO.limitedParallelism(1)
     val identity = Identity(kv, secrets, appKey)
     val session = SessionManager(api, identity, deviceInfo)
-    val queue = EventQueue(api, File(queueDir, "events-${identity.suffix}.json"), options.maxQueuedEvents)
+    val queue = EventQueue(api, File(queueDir, "events-${identity.suffix}.json"), options.maxQueuedEvents, session)
     val realtime = RealtimeClient(options.apiUrl, appKey, session, api.http, scope)
     val inApp = InAppCoordinator(this)
     /** Google Play purchase reporting; `purchases.source` is set by the Android layer when Play Billing is present. */
@@ -245,44 +245,122 @@ internal class SnagCore(
     suspend fun listConversations(): List<SnagConversation> =
         (api.request("GET", "sdk/conversations")?.obj()?.arrAt("data") ?: emptyList()).mapNotNull { it.obj()?.let(SnagConversation::from) }
 
-    // --- identity ---------------------------------------------------------------------------------------------
-    suspend fun identify(userId: String, userHash: String?, traits: cx.snag.SnagTraits?): SnagUser {
-        val switching = identity.userId != null && identity.userId != userId
-        if (switching) flags.clearForUserChange() // never show the old user's values to the new one
-        val u = session.identify(userId, userHash, traits)
-        if (switching) identity.pushToken?.let { registerPush(it) } // the push token moves to the new user
-        observePurchases()
-        realtime.restart()
-        scope.launch { flags.refreshQuietly() }
-        _sessionChanges.tryEmit(Unit)
-        return u
+    // --- identity (docs/IDENTITY_LIFECYCLE.md) -----------------------------------------------------------------
+    /** Identity calls (identify, logout, setTraits, deleteUser) run one at a time, in the order they were made. */
+    private val identityChain = kotlinx.coroutines.channels.Channel<suspend () -> Unit>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+        .also { ch -> scope.launch { for (job in ch) job() } }
+
+    fun <T> serially(callback: ((Result<T>) -> Unit)?, block: suspend () -> T) {
+        identityChain.trySend {
+            val r = runCatching { block() }
+            r.exceptionOrNull()?.let { Log.w { it.message ?: "Snag call failed" } }
+            callback?.let { cb -> main { cb(r) } }
+        }
     }
 
-    suspend fun logout() {
+    /**
+     * Logout or a user switch, synchronously (works offline): a new identity generation, so late responses for the
+     * old user are discarded, and no trace of the old user in memory: cached user, unread count, flags, realtime,
+     * in-app messages and the messenger. Events the old user queued still go out with their token. Returns that
+     * token, for detaching push.
+     */
+    fun retireIdentity(): String? {
+        val old = identity.anonymousId?.let { identity.token(it) } ?: session.token
         flags.clearForUserChange()
-        queue.flush()
-        runCatching { api.request("DELETE", "sdk/push-token") }
-        session.reset()
-        lastOpen = System.currentTimeMillis()
+        session.retire()
         setUnread(0)
-        realtime.restart()
-        identity.pushToken?.let { registerPush(it) }
-        scope.launch { flags.refreshQuietly() }
-        _sessionChanges.tryEmit(Unit)
-    }
-
-    suspend fun deleteUser() {
-        api.request("DELETE", "sdk/user/delete")
-        flags.clearForUserChange()
-        queue.clear()
         realtime.stop()
-        session.reset()
-        lastOpen = System.currentTimeMillis()
-        setUnread(0)
-        identity.pushToken?.let { registerPush(it) }
-        if (foreground) realtime.start()
-        scope.launch { flags.refreshQuietly() }
+        inApp.userChanged()
         _sessionChanges.tryEmit(Unit)
+        return old
+    }
+
+    /**
+     * Decided now, in call order. Switching from another identified user retires them at once; the first identify
+     * after an anonymous session keeps the anonymous profile, which merges into this user. The id and hash are saved
+     * before sending, so an offline login completes on the next session.
+     */
+    fun identify(userId: String, userHash: String?, traits: cx.snag.SnagTraits?, callback: ((Result<SnagUser>) -> Unit)?) {
+        val traitsJson = traits?.takeUnless { it.isEmpty }?.toJson()
+        val switching = identity.userId?.let { it != userId } ?: false
+        val previousToken = if (switching) retireIdentity() else null
+        identity.userId = userId
+        identity.userHash = userHash
+        identity.pendingIdentify = PendingIdentify(userId, traitsJson)
+        val g = session.generation
+        serially(callback) {
+            try {
+                previousToken?.let { detachPush(it) }
+                val u = session.identify(userId, userHash, traitsJson, g)
+                if (switching) identity.pushToken?.let { registerPush(it) } // the push token moves to the new user
+                observePurchases()
+                realtime.stop() // reconnect as the identified user
+                if (foreground) realtime.start()
+                u
+            } finally {
+                scope.launch { flags.refreshQuietly() }
+                _sessionChanges.tryEmit(Unit)
+            }
+        }
+    }
+
+    fun setTraits(traits: cx.snag.SnagTraits, callback: ((Result<SnagUser>) -> Unit)?) {
+        val g = session.generation
+        serially(callback) { session.setTraits(traits, g) }
+    }
+
+    /** Signs out at once (even offline); the old user's queued events are still sent as them. */
+    fun logout(callback: ((Result<Unit>) -> Unit)?) {
+        val previousToken = retireIdentity()
+        serially(callback) {
+            try {
+                previousToken?.let { detachPush(it) }
+                lastOpen = System.currentTimeMillis()
+                try { session.open() } catch (e: IdentityChanged) { throw e } catch (e: Exception) {
+                    Log.w { "Couldn't open the anonymous session after logout (${e.message}); it opens on the next call" }
+                }
+                identity.pushToken?.let { registerPush(it) }
+                if (foreground) realtime.start()
+                queue.flush()
+                Unit
+            } finally {
+                scope.launch { flags.refreshQuietly() }
+                _sessionChanges.tryEmit(Unit)
+            }
+        }
+    }
+
+    fun deleteUser(callback: ((Result<Unit>) -> Unit)?) {
+        serially(callback) {
+            api.request("DELETE", "sdk/user/delete")
+            val anon = identity.anonymousId
+            queue.clear(anon)
+            anon?.let { identity.forgetRetired(it) } // erased: not kept as a retired identity
+            retireIdentity()
+            anon?.let { a -> identity.retiredIdentities = identity.retiredIdentities.filter { it.anonymousId != a } }
+            lastOpen = System.currentTimeMillis()
+            runCatching { session.open() }
+            identity.pushToken?.let { registerPush(it) }
+            if (foreground) realtime.start()
+            scope.launch { flags.refreshQuietly() }
+            Unit
+        }
+    }
+
+    // Suspend forms of the identity calls (tests, wrappers): queued in the same order, awaited here.
+    suspend fun identify(userId: String, userHash: String?, traits: cx.snag.SnagTraits?): SnagUser =
+        awaitChain { identify(userId, userHash, traits, it) }
+    suspend fun setTraits(traits: cx.snag.SnagTraits): SnagUser = awaitChain { setTraits(traits, it) }
+    suspend fun logout() = awaitChain<Unit> { logout(it) }
+    suspend fun deleteUser() = awaitChain<Unit> { deleteUser(it) }
+
+    private suspend fun <T> awaitChain(start: (((Result<T>) -> Unit)) -> Unit): T =
+        kotlinx.coroutines.suspendCancellableCoroutine { cont -> start { r -> if (cont.isActive) cont.resumeWith(r) } }
+
+    /** Stops push to a signed-out user, with that user's own token. */
+    private suspend fun detachPush(token: String) {
+        try { api.requestAs(token, "DELETE", "sdk/push-token") }
+        catch (e: Exception) { Log.d { "Couldn't detach push from the previous user (${e.message}); the next registration will" } }
     }
 
     // --- purchases --------------------------------------------------------------------------------------------
@@ -291,7 +369,7 @@ internal class SnagCore(
         if (options.observePurchases && purchases.source != null) scope.launch { purchases.sync() }
     }
 
-    suspend fun syncPurchases() = purchases.sync()
+    suspend fun syncPurchases(explicit: Boolean = false) = purchases.sync(explicit)
 
     // --- attribution ------------------------------------------------------------------------------------------
     /** Normalizes [data] now (a snapshot of the caller's map); hashing, storage and the request run in the background. */
@@ -314,7 +392,8 @@ internal class SnagCore(
         val ts = isoAt(atMs)
         val props = jsonObjectOf(properties)
         val ctx = EventContext(appVersion, sessionId)
-        scope.launch(queueWriter) { if (queue.add(name, props, ts, ctx) >= options.flushAt) scope.launch { queue.flush() } }
+        val owner = identity.ensureAnonymousId() // decided now: a logout right after this call doesn't change it
+        scope.launch(queueWriter) { if (queue.add(name, props, ts, ctx, owner) >= options.flushAt) scope.launch { queue.flush() } }
     }
 
     /** New analytics session, and `app_opened` when [SnagOptions.autoCapture] is on. */
@@ -403,7 +482,7 @@ internal class SnagCore(
     }
 
     fun handleNotification(n: SnagNotification) {
-        n.deliveryId?.let { id -> scope.launch { runCatching { api.request("POST", "sdk/deliveries/$id/opened") } } }
+        n.deliveryId?.let { id -> scope.launch { runCatching { api.request("POST", "sdk/deliveries/${id.pathSegment()}/opened") } } }
         main {
             val handler = cx.snag.Snag.onNotificationOpened
             when {
@@ -471,5 +550,5 @@ internal class SnagCore(
         runCatching { api.request("POST", "sdk/help/articles/${enc(id)}/feedback", buildJsonObject { put("helpful", helpful) }) }
     }
 
-    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
+    private fun enc(s: String) = s.pathSegment()
 }

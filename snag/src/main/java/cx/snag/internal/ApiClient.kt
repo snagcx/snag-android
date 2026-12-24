@@ -22,9 +22,15 @@ import kotlin.coroutines.resumeWithException
 
 /** Supplies the user token and can reopen the session after a 401. */
 internal interface TokenProvider {
+    /** Bumped by logout and user switches; a request is only re-authenticated for the identity that sent it. */
+    val generation: Int
     suspend fun ready(): String
-    suspend fun reauthenticate(): String
+    /** Throws [IdentityChanged] when the identity is no longer [generation]. */
+    suspend fun reauthenticate(generation: Int, rejected: String?): String
 }
+
+/** The identity changed (logout, user switch) while a request for the previous one was in flight. */
+internal class IdentityChanged : Exception("The Snag user changed while this request was in flight")
 
 internal class ApiClient(baseUrl: String, private val appKey: String, private val sdkVersion: String,
                          val http: OkHttpClient = defaultHttp()) {
@@ -70,6 +76,13 @@ internal class ApiClient(baseUrl: String, private val appKey: String, private va
         return send(method, path, payload, auth, retryAuth = true, timeoutSeconds = 30)
     }
 
+    /** JSON request sent with [token] (a signed-out identity's events); never re-authenticated. */
+    suspend fun requestAs(token: String, method: String, path: String, body: JsonElement? = null): JsonElement? {
+        val payload = body?.let { SnagJson.encodeToString(JsonElement.serializer(), it).toRequestBody(JSON) }
+            ?: if (method in setOf("POST", "PUT", "PATCH")) "{}".toRequestBody(JSON) else null
+        return send(method, path, payload, auth = true, retryAuth = false, timeoutSeconds = 30, token = token)
+    }
+
     /** Multipart upload with a single `file` part. */
     suspend fun upload(path: String, bytes: ByteArray, filename: String, mimeType: String): JsonElement? {
         val part = bytes.toRequestBody(mimeType.toMediaType())
@@ -84,6 +97,7 @@ internal class ApiClient(baseUrl: String, private val appKey: String, private va
             if (dormant) throw SnagError.Api(503, "sdk_disabled", "Snag is disabled for this app")
             if (clock() < pausedUntil) throw SnagError.Api(pausedStatus, "paused", "Snag requests are paused (Retry-After)")
         }
+        val generation = tokens?.generation ?: 0
         val tok = if (auth) token ?: (tokens ?: throw SnagError.NotConfigured()).ready() else null
         val req = Request.Builder().url(url(path)).method(method, body)
             .header("X-Snag-App-Key", appKey).header("X-Snag-SDK", "snag-android/$sdkVersion")
@@ -108,7 +122,7 @@ internal class ApiClient(baseUrl: String, private val appKey: String, private va
         if (status == 401 && auth && retryAuth) {
             val code = errorCode(text)
             if (code != "identity_verification_failed") {
-                val fresh = tokens!!.reauthenticate()
+                val fresh = tokens!!.reauthenticate(generation, tok)
                 return send(method, path, body, auth, retryAuth = false, timeoutSeconds = timeoutSeconds, token = fresh)
             }
         }

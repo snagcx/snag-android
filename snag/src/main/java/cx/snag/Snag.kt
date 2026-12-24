@@ -84,6 +84,11 @@ object Snag {
         }
     }
 
+    private fun <T> notConfigured(callback: ((Result<T>) -> Unit)?) {
+        Log.e { "Snag isn't configured" }
+        callback?.invoke(Result.failure(SnagError.NotConfigured()))
+    }
+
     private fun <T> run(callback: ((Result<T>) -> Unit)?, block: suspend SnagCore.() -> T) {
         val c = core ?: run { Log.e { "Snag isn't configured" }; callback?.invoke(Result.failure(SnagError.NotConfigured())); return }
         c.scope.launch {
@@ -97,23 +102,38 @@ object Snag {
 
     /** Link this device to your user. `userHash` = HMAC-SHA256(identity secret, userId), computed on your server. */
     @JvmStatic @JvmOverloads
-    fun identify(userId: String, userHash: String? = null, traits: SnagTraits? = null, completion: ((Result<SnagUser>) -> Unit)? = null) =
-        run(completion) { identify(userId, userHash, traits) }
+    fun identify(userId: String, userHash: String? = null, traits: SnagTraits? = null, completion: ((Result<SnagUser>) -> Unit)? = null) {
+        val c = core ?: return notConfigured(completion)
+        c.identify(userId, userHash, traits, completion)
+    }
 
     @JvmStatic @JvmOverloads
-    fun setTraits(traits: SnagTraits, completion: ((Result<SnagUser>) -> Unit)? = null) = run(completion) { session.setTraits(traits) }
+    fun setTraits(traits: SnagTraits, completion: ((Result<SnagUser>) -> Unit)? = null) {
+        val c = core ?: return notConfigured(completion)
+        c.setTraits(traits, completion)
+    }
 
     @JvmStatic @JvmOverloads
     fun setAttributes(attributes: Map<String, Any?>, completion: ((Result<SnagUser>) -> Unit)? = null) =
         setTraits(SnagTraits(attributes = attributes), completion)
 
-    /** Sign out: flushes events, unregisters push for this user and starts a fresh anonymous session. */
+    /**
+     * Sign out: unregisters push for this user and starts a fresh anonymous session. The local identity changes at
+     * once, even offline: [currentUser], the unread count and flags reset, and events tracked after this call belong
+     * to the new anonymous user. Events the old user queued are still sent as them.
+     */
     @JvmStatic @JvmOverloads
-    fun logout(completion: ((Result<Unit>) -> Unit)? = null) = run(completion) { logout() }
+    fun logout(completion: ((Result<Unit>) -> Unit)? = null) {
+        val c = core ?: return notConfigured(completion)
+        c.logout(completion)
+    }
 
     /** Erase this user's data in Snag (GDPR), then start a fresh anonymous session. */
     @JvmStatic @JvmOverloads
-    fun deleteUser(completion: ((Result<Unit>) -> Unit)? = null) = run(completion) { deleteUser() }
+    fun deleteUser(completion: ((Result<Unit>) -> Unit)? = null) {
+        val c = core ?: return notConfigured(completion)
+        c.deleteUser(completion)
+    }
 
     val currentUser: SnagUser? get() = core?.session?.user
 
@@ -132,7 +152,7 @@ object Snag {
     }
 
     @JvmStatic @JvmOverloads
-    fun flush(completion: ((Result<Boolean>) -> Unit)? = null) = run(completion) { queue.flush() }
+    fun flush(completion: ((Result<Boolean>) -> Unit)? = null) = run(completion) { queue.flush(force = true) }
 
     // --- attribution ------------------------------------------------------------------------------------------
 
@@ -429,9 +449,18 @@ object Snag {
     /**
      * Report this user's current Google Play purchases to Snag now (already-reported ones are skipped). Snag also does
      * this after every session start and identify unless [SnagOptions.observePurchases] is off. Failures are only logged.
+     *
+     * Automatic syncs never move a subscription that already belongs to a signed-in user to an anonymous one (a
+     * logged-out device still holds the purchase). Pass `restore = true` from your "Restore purchases" button: the
+     * user asked for it, so Snag moves the subscriptions to them.
      */
     @JvmStatic @JvmOverloads
-    fun syncPurchases(completion: ((Result<Unit>) -> Unit)? = null) = run(completion) { syncPurchases() }
+    fun syncPurchases(completion: ((Result<Unit>) -> Unit)? = null) = run(completion) { syncPurchases(explicit = false) }
+
+    /** [syncPurchases] for a restore the user asked for when [restore] is true. */
+    @JvmStatic @JvmOverloads
+    fun syncPurchases(restore: Boolean, completion: ((Result<Unit>) -> Unit)? = null) =
+        run(completion) { syncPurchases(explicit = restore) }
 
     /** Buy through your own stack (RevenueCat, …). Return true when the purchase completed. */
     @JvmStatic var purchaseHandler: (suspend (SnagOfferPurchase) -> Boolean)? = null

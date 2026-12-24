@@ -346,7 +346,7 @@ internal class ReferralManager(private val core: SnagCore, private val identity:
     /** POST …/delivered or …/redeemed. Failures are logged. */
     suspend fun mark(rewardId: String, status: String) {
         try {
-            core.api.request("POST", "sdk/referrals/rewards/${URLEncoder.encode(rewardId, "UTF-8")}/$status")
+            core.api.request("POST", "sdk/referrals/rewards/${rewardId.pathSegment()}/$status")
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             Log.w { "Couldn't report referral reward $rewardId as $status: ${e.message}" }
         }

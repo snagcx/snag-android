@@ -3,6 +3,7 @@ package cx.snag.internal
 import cx.snag.SnagError
 import cx.snag.SnagJson
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -23,7 +24,10 @@ internal data class EventContext(
     @SerialName("session_id") val sessionId: String? = null,
 )
 
-/** `context` is optional so queues saved by older SDK versions still load. */
+/**
+ * `context` is optional so queues saved by older SDK versions still load. `owner` is the anonymous id of the
+ * identity that tracked the event: it decides which user's token sends it, and is never sent itself.
+ */
 @Serializable
 internal data class QueuedEvent(
     val id: String,
@@ -31,13 +35,20 @@ internal data class QueuedEvent(
     val properties: JsonObject,
     val timestamp: String,
     val context: EventContext? = null,
+    val owner: String? = null,
 )
 
-/** Disk-backed event queue: batches of 100, backoff on failure, oldest dropped past the cap. */
+/**
+ * Disk-backed event queue: batches of up to 100 of one owner's events, backoff on failure, oldest dropped past the
+ * cap. Each batch goes out with its owner's token: the current identity's, or a retired identity's saved token,
+ * never another user's (docs/IDENTITY_LIFECYCLE.md). The saved queue is read on first use, off the caller's thread.
+ */
 internal class EventQueue(
     private val api: ApiClient,
     private val file: File,
     private val maxQueued: Int,
+    /** Null only in narrow unit tests: then every event is sent with the current token. */
+    private val session: SessionManager? = null,
     var clock: () -> Long = System::currentTimeMillis,
     /** Backoff jitter factor in [0.5, 1.0]; injectable so tests are deterministic. */
     var jitter: () -> Double = { Random.nextDouble(0.5, 1.0) },
@@ -45,9 +56,22 @@ internal class EventQueue(
     companion object {
         val NAME = Regex("^[A-Za-z0-9_.:\\- ]{1,100}$")
         const val BATCH = 100
+        /** Extra requests one flush may spend isolating bad events by splitting batches. */
+        const val SPLIT_BUDGET = 16
+        /** How long a retired identity's token is kept for its unsent events. After that they're dropped. */
+        const val RETIRED_LIMIT_MS = 7 * 24 * 3600_000L
+
+        /** The server rejected something in the batch (400, 422) or its size (413): halving narrows it down. */
+        fun isSplittable(status: Int) = status == 400 || status == 413 || status == 422
+
+        /** 4xx that won't change on retry. 401 re-authenticates; 408 (timeout) and 429 (rate limit) are temporary. */
+        fun isPermanent(status: Int) = status in 400..499 && status !in setOf(401, 408, 429) && !isSplittable(status)
     }
 
     private val events = mutableListOf<QueuedEvent>()
+    @Volatile private var loaded = false
+    /** Older versions saved no owner: the identity stored at launch is whose token they were queued under. */
+    private val legacyOwner: String? = session?.identity?.anonymousId
     private val flushing = Mutex()
     @Volatile private var failures = 0
     @Volatile private var retryAfter = 0L
@@ -57,18 +81,18 @@ internal class EventQueue(
     /** Earliest time the next upload may start (backoff, API pause, min flush interval). */
     val nextRetryAt: Long get() = maxOf(retryAfter, clock() + api.pauseRemainingMs())
 
-    init { load() }
-
-    val size: Int get() = synchronized(events) { events.size }
-    fun snapshot(): List<QueuedEvent> = synchronized(events) { events.toList() }
+    val size: Int get() = synchronized(events) { ensureLoaded(); events.size }
+    fun snapshot(): List<QueuedEvent> = synchronized(events) { ensureLoaded(); events.toList() }
 
     fun validate(name: String) {
         if (!NAME.matches(name) || name.startsWith("snag_")) throw SnagError.InvalidEventName(name)
     }
 
     /** Returns the queue size after adding. */
-    fun add(name: String, properties: JsonObject, timestamp: String, context: EventContext? = null): Int = synchronized(events) {
-        val ev = QueuedEvent(UUID.randomUUID().toString(), name, properties, timestamp, context)
+    fun add(name: String, properties: JsonObject, timestamp: String, context: EventContext? = null,
+            owner: String? = session?.identity?.anonymousId): Int = synchronized(events) {
+        ensureLoaded()
+        val ev = QueuedEvent(UUID.randomUUID().toString(), name, properties, timestamp, context, owner)
         val idx = events.indexOfFirst { it.timestamp > timestamp }.let { if (it < 0) events.size else it }
         events.add(idx, ev)
         while (events.size > maxQueued) events.removeAt(0)
@@ -76,37 +100,43 @@ internal class EventQueue(
         events.size
     }
 
-    fun clear() = synchronized(events) { events.clear(); persist() }
+    fun clear() = synchronized(events) { ensureLoaded(); events.clear(); persist() }
 
-    /** Sends everything queued. Returns true if the queue is empty afterwards. */
-    suspend fun flush(): Boolean {
+    /** Drops [owner]'s events (the user was erased). */
+    fun clear(owner: String?) = synchronized(events) { ensureLoaded(); events.removeAll { it.owner == owner }; persist() }
+
+    /**
+     * Sends everything queued. Returns true if the queue is empty afterwards. [force] (an explicit `Snag.flush()`)
+     * skips the SDK's own backoff and flush floor, never the server's Retry-After pause or the kill switch. A caller
+     * arriving while a flush runs waits for it.
+     */
+    suspend fun flush(force: Boolean = false): Boolean {
         // Dormant: keep everything on disk, don't try and don't grow the backoff.
         if (api.dormant) return size == 0
-        if (clock() < nextRetryAt) return size == 0
-        if (!flushing.tryLock()) return false
+        if (api.pauseRemainingMs() > 0) return size == 0
+        if (!force && clock() < retryAfter) return size == 0
+        if (!flushing.tryLock()) return flushing.withLock { size == 0 }
         try {
+            pruneRetired()
+            session?.resumePendingIdentify()
             while (true) {
-                val batch = synchronized(events) { events.take(BATCH) }
+                val batch = synchronized(events) {
+                    ensureLoaded()
+                    val owner = events.firstOrNull()?.owner
+                    events.takeWhile { it.owner == owner }.take(BATCH)
+                }
                 if (batch.isEmpty()) return true
                 if (api.dormant) return false
-                if (minFlushIntervalMs > 0 && lastUpload > 0 && clock() - lastUpload < minFlushIntervalMs) return false
-                lastUpload = clock()
-                val body = buildJsonObject {
-                    put("events", JsonArray(batch.map { e ->
-                        buildJsonObject {
-                            put("id", e.id); put("name", e.name); put("properties", e.properties); put("timestamp", e.timestamp)
-                            e.context?.let { put("context", SnagJson.encodeToJsonElement(EventContext.serializer(), it)) }
-                        }
-                    }))
-                }
+                if (!force && minFlushIntervalMs > 0 && lastUpload > 0 && clock() - lastUpload < minFlushIntervalMs) return false
                 try {
-                    api.request("POST", "sdk/events", body)
-                    remove(batch)
+                    if (!sendBatch(batch)) continue
                     failures = 0; retryAfter = 0
+                } catch (_: IdentityChanged) {
+                    continue
                 } catch (e: SnagError.Api) {
                     if (e.code == "sdk_disabled") return false
-                    if (e.status in 400..499 && e.status != 401 && e.status != 429) {
-                        Log.e { "Dropped ${batch.size} events the API rejected: ${e.message}" }
+                    if (isPermanent(e.status)) {
+                        Log.e { "Dropped ${batch.size} events the API rejected (${e.status} ${e.code})" }
                         remove(batch)
                     } else return backoff(e)
                 } catch (e: SnagError) {
@@ -114,7 +144,72 @@ internal class EventQueue(
                 }
             }
         } finally {
+            pruneRetired()
             flushing.unlock()
+        }
+    }
+
+    /** Sends one owner's batch. Returns false when it was dropped or re-owned instead (the caller moves on). */
+    private suspend fun sendBatch(batch: List<QueuedEvent>): Boolean {
+        val owner = batch.first().owner
+        val s = session
+        val current = s?.identity?.anonymousId
+        if (s == null || owner == null || owner == current) {
+            val g = s?.generation
+            s?.ready()
+            // The identity changed while the session opened: these events now belong to a retired owner.
+            if (s != null && (s.generation != g || s.identity.anonymousId != current)) return false
+            deliver(batch, null, intArrayOf(SPLIT_BUDGET))
+            return true
+        }
+        val retired = s.identity.retiredIdentities.firstOrNull { it.anonymousId == owner }
+        val token = s.identity.token(owner) ?: retired?.let {
+            try { s.tokenForRetired(it) } catch (e: SnagError.Api) {
+                if (e.status != 401 && e.status != 403) throw e
+                null
+            }
+        }
+        if (token == null) {
+            Log.w { "Dropping ${batch.size} event(s) from a signed-out user: their session isn't available" }
+            removeOwner(owner)
+            return false
+        }
+        try {
+            deliver(batch, token, intArrayOf(SPLIT_BUDGET))
+        } catch (e: SnagError.Api) {
+            if (e.status != 401 && e.status != 403) throw e
+            Log.w { "Dropping ${batch.size} event(s) from a signed-out user: their session is no longer valid" }
+            removeOwner(owner)
+            return false
+        }
+        return true
+    }
+
+    /** Sends [batch]; on a 400/413/422, splits it until the bad event is alone and drops only that one. */
+    private suspend fun deliver(batch: List<QueuedEvent>, token: String?, budget: IntArray) {
+        val body = buildJsonObject {
+            put("events", JsonArray(batch.map { e ->
+                buildJsonObject {
+                    put("id", e.id); put("name", e.name); put("properties", e.properties); put("timestamp", e.timestamp)
+                    e.context?.let { put("context", SnagJson.encodeToJsonElement(EventContext.serializer(), it)) }
+                }
+            }))
+        }
+        try {
+            lastUpload = clock()
+            if (token != null) api.requestAs(token, "POST", "sdk/events", body) else api.request("POST", "sdk/events", body)
+            remove(batch)
+        } catch (e: SnagError.Api) {
+            if (!isSplittable(e.status)) throw e
+            if (batch.size == 1 || budget[0] <= 0) {
+                Log.e { "Dropped ${batch.size} event(s) the API rejected (${e.status} ${e.code})" }
+                remove(batch)
+                return
+            }
+            budget[0] -= 2
+            val mid = batch.size / 2
+            deliver(batch.subList(0, mid), token, budget)
+            deliver(batch.subList(mid, batch.size), token, budget)
         }
     }
 
@@ -136,11 +231,31 @@ internal class EventQueue(
     /** Re-enabled after being dormant: retry straight away. */
     fun resetBackoff() { failures = 0; retryAfter = 0 }
 
+    /** Forget retired identities whose events are all sent (or too old to send), and delete their tokens. */
+    private fun pruneRetired() {
+        val identity = session?.identity ?: return
+        val retired = identity.retiredIdentities
+        if (retired.isEmpty()) return
+        val now = clock()
+        val keep = retired.filter { r ->
+            val expired = now - r.retiredAt > RETIRED_LIMIT_MS
+            val hasEvents = synchronized(events) { ensureLoaded(); events.any { it.owner == r.anonymousId } }
+            if (expired && hasEvents) {
+                Log.w { "Dropping events from a user who signed out over 7 days ago without a connection" }
+                removeOwner(r.anonymousId)
+            }
+            if (expired || !hasEvents) { identity.forgetRetired(r.anonymousId); false } else true
+        }
+        if (keep != retired) identity.retiredIdentities = keep
+    }
+
     private fun remove(batch: List<QueuedEvent>) = synchronized(events) {
         val ids = batch.map { it.id }.toSet()
         events.removeAll { it.id in ids }
         persist()
     }
+
+    private fun removeOwner(owner: String?) = synchronized(events) { events.removeAll { it.owner == owner }; persist() }
 
     private fun persist() {
         try {
@@ -151,10 +266,15 @@ internal class EventQueue(
         } catch (e: Exception) { Log.w { "Couldn't save queued events: ${e.message}" } }
     }
 
-    private fun load() {
+    /** Call holding the `events` lock. */
+    private fun ensureLoaded() {
+        if (loaded) return
+        loaded = true
         try {
-            if (file.exists()) synchronized(events) {
-                events.addAll(SnagJson.decodeFromString(ListSerializer(QueuedEvent.serializer()), file.readText()))
+            if (file.exists()) {
+                val saved = SnagJson.decodeFromString(ListSerializer(QueuedEvent.serializer()), file.readText())
+                // Saved before anything added this launch: they go first, keeping time order.
+                events.addAll(0, saved.map { if (it.owner == null && legacyOwner != null) it.copy(owner = legacyOwner) else it })
             }
         } catch (e: Exception) { Log.w { "Discarded an unreadable event queue: ${e.message}" } }
     }

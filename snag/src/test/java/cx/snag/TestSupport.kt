@@ -29,14 +29,18 @@ class FakeApi(port: Int = 0) {
     var tokenCounter = 0
     /** When set, every request gets this response (e.g. an outage). */
     @Volatile var all: MockResponse? = null
+    /** When set and it answers, decides the response from the request (checked after [all]). */
+    @Volatile var handler: ((Req) -> MockResponse?)? = null
 
     init {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path!!.substringBefore('?')
                 val key = "${request.method} $path"
-                requests += Req(request.method!!, request.path!!, request.headers, request.body.readUtf8())
+                val req = Req(request.method!!, request.path!!, request.headers, request.body.readUtf8())
+                requests += req
                 all?.let { return it }
+                handler?.invoke(req)?.let { return it }
                 synchronized(routes) { routes[key]?.removeFirstOrNull()?.let { return it } }
                 sticky[key]?.let { return it }
                 if (key == "POST /v1/sdk/session" || key == "POST /v1/sdk/identify") return session(key == "POST /v1/sdk/identify")

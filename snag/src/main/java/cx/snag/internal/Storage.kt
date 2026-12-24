@@ -5,6 +5,11 @@ import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import cx.snag.SnagJson
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonObject
 import java.security.KeyStore
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
@@ -95,9 +100,19 @@ internal class Identity(private val kv: KeyValueStore, private val secrets: Secr
     var userId: String?
         get() = kv.get("$ns.user_id")
         set(v) = kv.put("$ns.user_id", v)
+    /** Kept with the credentials (encrypted on device). Older versions stored it in plain prefs: moved on read. */
     var userHash: String?
-        get() = kv.get("$ns.user_hash")
-        set(v) = kv.put("$ns.user_hash", v)
+        get() {
+            secrets.get("$ns.user_hash")?.let { return it }
+            val legacy = kv.get("$ns.user_hash") ?: return null
+            userHash = legacy
+            return legacy
+        }
+        set(v) {
+            secrets.put("$ns.user_hash", v)
+            // If the encrypted store couldn't keep it, fall back to plain prefs rather than lose the login.
+            kv.put("$ns.user_hash", if (v != null && secrets.get("$ns.user_hash") != v) v else null)
+        }
     var pushToken: String?
         get() = kv.get("$ns.push_token")
         set(v) = kv.put("$ns.push_token", v)
@@ -116,15 +131,63 @@ internal class Identity(private val kv: KeyValueStore, private val secrets: Secr
         get() = kv.get("$ns.app_opened") == "1"
         set(v) = kv.put("$ns.app_opened", if (v) "1" else null)
 
-    fun ensureAnonymousId(): String = anonymousId ?: ("anon_" + java.util.UUID.randomUUID().toString().replace("-", "").lowercase())
-        .also { anonymousId = it }
+    /** Synchronized: the session opening at launch and the first track() must agree on one id. */
+    @Synchronized fun ensureAnonymousId(): String = anonymousId
+        ?: ("anon_" + java.util.UUID.randomUUID().toString().replace("-", "").lowercase()).also { anonymousId = it }
 
     fun token(anon: String): String? = secrets.get("$ns.$anon")
     fun setToken(anon: String, token: String?) = secrets.put("$ns.$anon", token)
 
-    /** Forget who this is (not the push token). */
+    /** An `identify` saved before it was sent (offline): completed when a session opens. Cleared once accepted. */
+    var pendingIdentify: PendingIdentify?
+        get() = kv.get("$ns.pending_identify")?.let {
+            try { SnagJson.decodeFromString(PendingIdentify.serializer(), it) } catch (_: Exception) { null }
+        }
+        set(v) = kv.put("$ns.pending_identify", v?.let { SnagJson.encodeToString(PendingIdentify.serializer(), it) })
+
+    /** Identities retired by logout or a user switch whose queued events haven't been sent yet. */
+    var retiredIdentities: List<RetiredIdentity>
+        get() = kv.get("$ns.retired")?.let {
+            try { SnagJson.decodeFromString(ListSerializer(RetiredIdentity.serializer()), it) } catch (_: Exception) { null }
+        } ?: emptyList()
+        set(v) = kv.put("$ns.retired", v.takeIf { it.isNotEmpty() }?.let {
+            SnagJson.encodeToString(ListSerializer(RetiredIdentity.serializer()), it)
+        })
+
+    /**
+     * Logout or a user switch: forget who this is (not the push token). The old identity's token is kept, as a
+     * retired identity, so the events it queued still go out as that user (docs/IDENTITY_LIFECYCLE.md).
+     */
+    @Synchronized fun retire(now: Long = System.currentTimeMillis()) {
+        anonymousId?.let { a ->
+            // Kept even without a token (never got a session): one is opened for its events when they're sent.
+            retiredIdentities = retiredIdentities.filter { it.anonymousId != a } + RetiredIdentity(a, now, userId)
+            userHash?.let { secrets.put("$ns.retired_hash.$a", it) }
+        }
+        anonymousId = null; deviceId = null; userId = null; userHash = null; pendingIdentify = null
+    }
+
+    fun retiredHash(anon: String): String? = secrets.get("$ns.retired_hash.$anon")
+
+    /** A retired identity is done with (events sent or expired): delete its token and saved hash. */
+    fun forgetRetired(anon: String) {
+        setToken(anon, null)
+        secrets.put("$ns.retired_hash.$anon", null)
+    }
+
+    /** Forget who this is and delete their token too (the user was erased). */
     fun clear() {
         anonymousId?.let { setToken(it, null) }
-        anonymousId = null; deviceId = null; userId = null; userHash = null
+        anonymousId = null; deviceId = null; userId = null; userHash = null; pendingIdentify = null
     }
 }
+
+@Serializable
+internal data class RetiredIdentity(
+    @SerialName("anonymous_id") val anonymousId: String,
+    @SerialName("retired_at") val retiredAt: Long,
+    @SerialName("user_id") val userId: String? = null,
+)
+
+@Serializable
+internal data class PendingIdentify(@SerialName("user_id") val userId: String, val traits: JsonObject? = null)
