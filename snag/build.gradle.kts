@@ -7,7 +7,7 @@ plugins {
     signing
 }
 
-val sdkVersion = "0.2.1"
+val sdkVersion = "0.2.2"
 group = "cx.snag"
 version = sdkVersion
 

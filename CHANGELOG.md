@@ -1,3 +1,41 @@
+## 0.2.2 — 2026-12-24
+
+Reliability and privacy fixes, matching iOS 0.2.2. No source changes needed; see "Behavior changes".
+
+**Identity**
+* Logout and user switches take effect at once, even offline: the cached user, unread count, flags, realtime,
+  in-app messages and messenger are cleared before any request. `identify`, `setTraits`, `logout` and `deleteUser`
+  run in call order, and a late response can no longer restore an older user.
+* Events are sent only with the token of the user who tracked them. Offline events from user A are no longer sent as
+  user B after a switch. A signed-out user's token is kept up to 7 days for their unsent events, and if they never
+  got a session (offline the whole time), one is opened for them just to send those events.
+* An `identify` made offline completes on the next launch. A saved login whose hash is rejected continues
+  anonymously.
+* The user hash is now kept with the session token (encrypted with an Android Keystore key), moved from plain
+  preferences on first read.
+* A socket that was stopped at logout delivers nothing more.
+
+**Events**
+* NaN and infinite numbers become `null` instead of making the server reject the batch.
+* One rejected event no longer drops the other 99 in its batch: on 400/413/422 the batch is split until the bad event
+  is alone. 408 is retried instead of dropped.
+* `Snag.flush()` skips the SDK's own backoff and flush interval (never the server's Retry-After or the kill switch).
+* The saved queue is read on first use instead of in `Snag.configure`.
+
+**Messenger and in-app**
+* Two quick first messages go to one conversation.
+* A new user never sees the previous user's conversations, open thread or queued in-app messages.
+* An in-app message that expired while waiting behind another isn't shown, and a late second outcome is ignored.
+* IDs in request paths are percent-encoded (`/`, `?`, `#` and spaces stay in one segment).
+
+**Purchases**
+* `Snag.syncPurchases(restore = true)` for a "Restore purchases" button: the backend then moves the subscription to
+  this user. Automatic syncs never take a subscription away from a signed-in user.
+
+**Behavior changes**
+* `Snag.currentUser` is null as soon as `logout()` is called, and `logout()` succeeds without a connection.
+* `Snag.identify` failing offline keeps the user id: the next session opens as that user.
+
 ## 0.2.1 — 2026-12-24
 
 * Sessions report the build type: `debug` (debuggable), `store` (installed by Google Play or another store,
