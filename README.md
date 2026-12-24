@@ -24,7 +24,7 @@ dependencyResolutionManagement {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("cx.snag:snag-android:0.1.0")
+    implementation("cx.snag:snag-android:0.2.0")
 }
 ```
 

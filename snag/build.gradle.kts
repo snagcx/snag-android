@@ -6,7 +6,7 @@ plugins {
     `maven-publish`
 }
 
-val sdkVersion = "0.1.0"
+val sdkVersion = "0.2.0"
 group = "cx.snag"
 version = sdkVersion
 

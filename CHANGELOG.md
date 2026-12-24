@@ -1,4 +1,4 @@
-## Unreleased
+## 0.2.0 — 2026-12-23
 
 * Feature flags and remote config: `Snag.flag(key, default)`, `Snag.config(key, default)` (String, Int, Long, Double,
   Boolean), `Snag.configJson(key)` (`JSONObject`/`JSONArray`), `Snag.flagVariant(key)`, `Snag.flags()`,
