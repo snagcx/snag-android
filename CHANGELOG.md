@@ -1,4 +1,4 @@
-## Unreleased
+## 0.2.1 — 2026-12-24
 
 * Sessions report the build type: `debug` (debuggable), `store` (installed by Google Play or another store,
   including Play's testing tracks) or `test` (sideloaded, Firebase App Distribution), so segments, flag rules and
