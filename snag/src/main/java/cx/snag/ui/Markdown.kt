@@ -32,7 +32,8 @@ internal sealed class MdBlock {
     data class Paragraph(val text: String) : MdBlock()
 
     companion object {
-        private val numbered = Regex("""^(\d+)\.\s+(.*)$""")
+        // At most 9 digits, so toInt() can't overflow: "18005551234. Call us" is a paragraph, not a crash.
+        private val numbered = Regex("""^(\d{1,9})\.\s+(.*)$""")
 
         fun parse(md: String): List<MdBlock> {
             val out = mutableListOf<MdBlock>()

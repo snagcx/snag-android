@@ -1,3 +1,9 @@
+## 0.2.3 — 2026-12-25
+
+**Fix**
+* In-app messages and messenger replies no longer crash the app when a line starts with a long number followed by a
+  period, such as "18005551234. Call us". Numbered lists accept up to 9 digits; longer numbers render as a paragraph.
+
 ## 0.2.2 — 2026-12-24
 
 Reliability and privacy fixes, matching iOS 0.2.2. No source changes needed; see "Behavior changes".
