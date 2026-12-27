@@ -115,6 +115,8 @@ internal class SnagCore(
             if (changed) main { cx.snag.Snag.onUserChange?.invoke(user) }
             unreadCount?.let { setUnread(it) }
         }
+        @OptIn(cx.snag.SnagInternalApi::class)
+        session.onOpened = { deviceId -> cx.snag.SnagAdsBridge.sessionOpened(deviceId) }
         scope.launch {
             realtime.events.collect { e ->
                 when (e) {

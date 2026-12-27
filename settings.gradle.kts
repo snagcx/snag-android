@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "snag-android"
-include(":snag", ":example")
+include(":snag", ":snag-ads", ":example")

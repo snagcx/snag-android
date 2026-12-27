@@ -11,6 +11,7 @@ composeBom = "2024.12.01"
 billing = "7.1.1"
 playReview = "2.0.2"
 installReferrer = "2.2"
+adsIdentifier = "18.3.0"
 junit = "4.13.2"
 orgJson = "20240303"
 androidxJunit = "1.2.1"
@@ -37,6 +38,7 @@ androidx-compose-ui-test-junit4 = { module = "androidx.compose.ui:ui-test-junit4
 androidx-compose-ui-test-manifest = { module = "androidx.compose.ui:ui-test-manifest" }
 play-billing = { module = "com.android.billingclient:billing-ktx", version.ref = "billing" }
 install-referrer = { module = "com.android.installreferrer:installreferrer", version.ref = "installReferrer" }
+play-services-ads-identifier = { module = "com.google.android.gms:play-services-ads-identifier", version.ref = "adsIdentifier" }
 play-review = { module = "com.google.android.play:review-ktx", version.ref = "playReview" }
 junit = { module = "junit:junit", version.ref = "junit" }
 org-json = { module = "org.json:json", version.ref = "orgJson" }

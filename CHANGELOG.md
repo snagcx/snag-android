@@ -1,3 +1,18 @@
+## 0.2.4 — 2026-12-27
+
+**New: `cx.snag:snag-ads`** (optional module, same version as `cx.snag:snag-android`)
+* `SnagAds.enable(context)`, `SnagAds.setTrackingAllowed(Boolean)` and `SnagAds.isTrackingAllowed` send the ad context
+  Snag needs to forward conversions to Meta server-side (`POST /v1/sdk/ad-context`): advertising ID, Play install
+  referrer, installer package and basic app/device details, after each session opens. Identical bodies are skipped
+  for 24 hours. With tracking not allowed only the status is sent; a limited or all-zeros advertising ID is never
+  sent. Adds the `com.google.android.gms.permission.AD_ID` permission and Play services ads-identifier, only to apps
+  that add the module.
+
+**Core**
+* `cx.snag.SnagAdsBridge`, for the snag-ads module only. It needs `@OptIn(SnagInternalApi::class)` and isn't app
+  API. No other API changes.
+* The SDK version now lives in `gradle.properties` (`snagSdkVersion`), shared by both modules.
+
 ## 0.2.3 — 2026-12-25
 
 **Fix**

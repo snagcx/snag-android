@@ -33,6 +33,8 @@ internal class SessionManager(
 
     /** Called after every applied session/identify response. */
     var onApplied: ((user: SnagUser, userChanged: Boolean, unread: Int?) -> Unit)? = null
+    /** Called after every applied session/identify response (a session opened or changed), with the device id. */
+    var onOpened: ((deviceId: String?) -> Unit)? = null
 
     private val lock = Mutex()
     private class Opening(val generation: Int, val result: CompletableDeferred<String>)
@@ -215,6 +217,7 @@ internal class SessionManager(
             if (u != null) user = u
         }
         if (u != null) onApplied?.invoke(u, changed, res.int("unread_count"))
+        onOpened?.invoke(identity.deviceId)
         return tok
     }
 }

@@ -6,6 +6,7 @@ Feature parity with the [iOS SDK](https://github.com/snagcx/snag-ios).
 | Module | |
 |---|---|
 | `snag/` | The SDK library (`cx.snag`) |
+| `snag-ads/` | Optional ad context for Meta conversion forwarding (`cx.snag:snag-ads`, adds the `AD_ID` permission) |
 | `example/` | "Stillwater", a sample app with a complete integration and the end-to-end tests |
 
 ## Install
@@ -24,7 +25,7 @@ dependencyResolutionManagement {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("cx.snag:snag-android:0.2.3")
+    implementation("cx.snag:snag-android:0.2.4")
 }
 ```
 
@@ -207,6 +208,31 @@ Branch.sessionBuilder(activity).withCallback { params, error ->
 Snag.setAttribution(mapOf("network" to "tiktok", "campaign_id" to "1801"), SnagAttributionProvider.CUSTOM)
 ```
 
+### Meta conversions (optional `snag-ads` module, from 0.2.4)
+
+Snag can forward installs, trials and purchases to Meta server-side (Conversions API), so you don't need the Meta
+SDK. That needs the advertising ID and install referrer, which live in a separate artifact so apps that don't forward
+to ad networks never get the `AD_ID` permission or the Play services dependency.
+
+```kotlin
+// app/build.gradle.kts (same version as cx.snag:snag-android)
+implementation("cx.snag:snag-ads:0.2.4")
+
+// Application.onCreate, after Snag.configure
+SnagAds.enable(this)
+
+// Your in-app "don't track me" setting (persisted; default true)
+SnagAds.setTrackingAllowed(false)
+SnagAds.isTrackingAllowed
+```
+
+After each session opens (and after `setTrackingAllowed`), it sends the advertising ID (off the main thread, 5 s
+timeout), the Play install referrer (read once per install), the installer package and basic app/device details
+(screen size, model, OS version, locale, time zone, CPU cores). An identical body isn't sent again within 24 hours.
+Only users who allow ad tracking are forwarded: with `setTrackingAllowed(false)` only the status is sent, and when the
+user limited ad tracking or deleted their advertising ID no ID is sent. Never collected: carrier, storage, Android ID.
+Declare advertising ID use in Play Console's data safety form when you add it.
+
 ### Push (FCM)
 
 ```kotlin
@@ -227,12 +253,13 @@ Upload your FCM service account in the dashboard (Settings → Push credentials)
 The user token is encrypted with an Android Keystore key. Identifiers live in `SharedPreferences("cx.snag.sdk")`;
 exclude `cx.snag.sdk*.xml` from Auto Backup so a restored device doesn't inherit the identity.
 `Snag.deleteUser()` erases the user's data in Snag (GDPR) and starts a fresh anonymous session.
-No advertising ID is collected.
+The core SDK collects no advertising ID; only the optional `snag-ads` module does.
 
 ## Develop and test
 
 ```bash
 ./gradlew :snag:testDebugUnitTest                       # JVM tests against a scripted API (MockWebServer)
+./gradlew :snag-ads:testDebugUnitTest                   # snag-ads JVM tests
 
 # Live tests on an emulator against a local API (emulator reaches the host at 10.0.2.2)
 ./gradlew :snag:connectedDebugAndroidTest -PsnagApiUrl=http://10.0.2.2:8010 \

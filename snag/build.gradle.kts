@@ -7,7 +7,7 @@ plugins {
     signing
 }
 
-val sdkVersion = "0.2.3"
+val sdkVersion = providers.gradleProperty("snagSdkVersion").get() // gradle.properties
 group = "cx.snag"
 version = sdkVersion
 

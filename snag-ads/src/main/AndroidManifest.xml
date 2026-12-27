@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Also comes from play-services-ads-identifier; declared here so it's explicit. Apps that must not have it
+         don't add cx.snag:snag-ads (or remove it with tools:node="remove"). -->
+    <uses-permission android:name="com.google.android.gms.permission.AD_ID" />
+</manifest>
