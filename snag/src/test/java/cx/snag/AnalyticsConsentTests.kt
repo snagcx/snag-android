@@ -65,6 +65,23 @@ class AnalyticsConsentTests {
         assertEquals(false, e.core.identity.analyticsChoice)
     }
 
+    /** A flush asked for right after opting out must not send what was queued just before it. */
+    @Test fun aFlushRightAfterOptingOutSendsNothing() {
+        val e = env()
+        e.core.start()
+        eventually { block { e.core.queue.flush() }; assertEquals(listOf("app_opened"), sent(e)) }
+        repeat(20) { i ->
+            Snag.track("queued_$i")
+            Snag.setAnalyticsEnabled(false)
+            block { e.core.queue.flush(force = true) }
+            Snag.flush()
+            Snag.setAnalyticsEnabled(true)
+        }
+        Snag.setAnalyticsEnabled(false)
+        settle(e)
+        assertEquals(emptyList<String>(), sent(e).filter { it.startsWith("queued_") })
+    }
+
     @Test fun theChoiceIsRememberedAndBeatsTheOption() {
         val e = env()
         assertNull(e.core.identity.analyticsChoice)

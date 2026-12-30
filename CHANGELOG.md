@@ -1,3 +1,10 @@
+## 0.2.8 — 2026-12-30
+
+**Consent**
+* Fixed: an event tracked just before `setAnalyticsEnabled(false)` could still be sent when a flush ran straight
+  after it. Nothing queued is sent once analytics is off.
+* `snag-ads` 0.2.8: no changes.
+
 ## 0.2.7 — 2026-12-30
 
 **Consent**

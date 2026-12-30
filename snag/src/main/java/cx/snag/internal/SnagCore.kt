@@ -70,7 +70,7 @@ internal class SnagCore(
     private val queueWriter = Dispatchers.IO.limitedParallelism(1)
     val identity = Identity(kv, secrets, appKey)
     val session = SessionManager(api, identity, deviceInfo)
-    val queue = EventQueue(api, File(queueDir, "events-${identity.suffix}.json"), options.maxQueuedEvents, session)
+    val queue = EventQueue(api, File(queueDir, "events-${identity.suffix}.json"), options.maxQueuedEvents, session, allowed = { analyticsOn })
     val realtime = RealtimeClient(options.apiUrl, appKey, session, api.http, scope)
     val inApp = InAppCoordinator(this)
     /** Google Play purchase reporting; `purchases.source` is set by the Android layer when Play Billing is present. */

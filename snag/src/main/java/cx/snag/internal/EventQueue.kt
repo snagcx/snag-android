@@ -52,6 +52,8 @@ internal class EventQueue(
     var clock: () -> Long = System::currentTimeMillis,
     /** Backoff jitter factor in [0.5, 1.0]; injectable so tests are deterministic. */
     var jitter: () -> Double = { Random.nextDouble(0.5, 1.0) },
+    /** False while the user has analytics switched off (`Snag.setAnalyticsEnabled`): nothing queued may be sent. */
+    var allowed: () -> Boolean = { true },
 ) {
     companion object {
         val NAME = Regex("^[A-Za-z0-9_.:\\- ]{1,100}$")
@@ -111,6 +113,7 @@ internal class EventQueue(
      * arriving while a flush runs waits for it.
      */
     suspend fun flush(force: Boolean = false): Boolean {
+        if (!allowed()) { clear(); return true }
         // Dormant: keep everything on disk, don't try and don't grow the backoff.
         if (api.dormant) return size == 0
         if (api.pauseRemainingMs() > 0) return size == 0
@@ -126,6 +129,7 @@ internal class EventQueue(
                     events.takeWhile { it.owner == owner }.take(BATCH)
                 }
                 if (batch.isEmpty()) return true
+                if (!allowed()) { clear(); return true } // switched off while this flush was running
                 if (api.dormant) return false
                 if (!force && minFlushIntervalMs > 0 && lastUpload > 0 && clock() - lastUpload < minFlushIntervalMs) return false
                 try {
