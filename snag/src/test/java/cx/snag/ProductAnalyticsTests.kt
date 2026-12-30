@@ -58,6 +58,45 @@ class ProductAnalyticsTests {
         again.shutdown()
     }
 
+    @Test fun processStartedWithNoScreenOpensNothing() {
+        val e = env()
+        e.core.start(foreground = false) // a push, a job or a receiver woke the process
+        Snag.track("background_work")
+        val events = flushed(e, 1)
+        assertEquals(listOf("background_work"), events.map { it.name() })
+        assertNotNull(events[0].ctx()!!["session_id"])
+        assertFalse(e.core.identity.appOpenedBefore)
+    }
+
+    @Test fun firstScreenAfterAScreenlessStartIsTheSameLaunch() {
+        val e = env()
+        e.core.start(foreground = false) // Application.onCreate
+        Snag.track("early")
+        e.core.onForeground() // the first activity, moments later
+        val events = flushed(e, 2)
+        assertEquals(setOf("early", "app_opened"), events.map { it.name() }.toSet())
+        val open = events.single { it.name() == "app_opened" }
+        assertTrue(open.props()["first_open"]!!.jsonPrimitive.boolean)
+        // One session, and the open is timed at the process start, so it doesn't land after the early event.
+        assertEquals(open.ctx(), events.single { it.name() == "early" }.ctx())
+        assertTrue(open["timestamp"]!!.jsonPrimitive.content <= events.single { it.name() == "early" }["timestamp"]!!.jsonPrimitive.content)
+        eventually { assertEquals(1, e.api.calls("POST /v1/sdk/session").size) }
+        // Coming back within the session gap doesn't open again.
+        e.core.onBackground(); e.core.onForeground()
+        Snag.track("later")
+        assertEquals(1, flushed(e, 3).count { it.name() == "app_opened" })
+    }
+
+    @Test fun appInUseBeforeSnagIsNotAFirstOpen() {
+        val e = env()
+        e.core.shutdown()
+        val core = e.make(SnagOptions(flushAt = 100, flushIntervalSeconds = 3600), appUpdatedSinceInstall = true)
+        core.start()
+        val open = flushed(e, 1, core).single { it.name() == "app_opened" }
+        assertFalse(open.props()["first_open"]!!.jsonPrimitive.boolean)
+        core.shutdown()
+    }
+
     @Test fun autoCaptureOff() {
         val e = env(autoCapture = false)
         e.core.start()

@@ -1,3 +1,21 @@
+## 0.2.6 — 2026-12-30
+
+**Offers**
+* Works with Google Play Billing 8. Billing 8 changed the callback that returns product details, so on an app using
+  it `Snag.redeemOffer`, offers in in-app messages and the cancel flow could crash with `AbstractMethodError` when
+  `Snag.purchaseHandler` wasn't set. Billing 7 keeps working.
+
+**Sessions**
+* A process that Android starts with no screen (for a push, a job or a receiver) no longer records `app_opened` or
+  opens a Snag session, which counted background wake-ups as opens. When `configure` runs before the first
+  activity, as in `Application.onCreate`, the open is recorded once that activity starts, timed at the launch.
+* Adding Snag to an app that people already use no longer marks their first open as `first_open`. An app that has
+  been updated since it was installed counts as already in use.
+
+**Push**
+* A notification tap handed to the SDK twice (from the launch intent and again from the app's push library, as the
+  React Native and Flutter guides had it) is reported and routed once.
+
 ## 0.2.5 — 2026-12-29
 
 **Games**

@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import cx.snag.internal.DeviceInfo
@@ -61,7 +62,7 @@ object Snag {
         core?.shutdown()
         val c = SnagCore(appKey, options, PrefsStore(ctx), KeystoreSecretStore(ctx), File(ctx.filesDir, "snag"),
             { deviceId -> DeviceInfo.collect(ctx, deviceId) }, { r -> if (Looper.myLooper() == Looper.getMainLooper()) r.run() else mainHandler.post(r) },
-            appVersion = DeviceInfo.appVersionName(ctx))
+            appVersion = DeviceInfo.appVersionName(ctx), appUpdatedSinceInstall = DeviceInfo.updatedSinceInstall(ctx))
         c.openUrl = { url -> ActivityTracker.openUrl(ctx, url) }
         c.showMessenger = { id, startNew -> presentMessenger(null, id, startNew) }
         c.showReferrals = { presentReferrals(null) }
@@ -71,7 +72,11 @@ object Snag {
         core = c
         (ctx as? Application)?.let { ActivityTracker.install(it) }
         (context as? Activity)?.let { ActivityTracker.seed(it) }
-        c.start()
+        // On screen when configured from an activity (always the case for React Native and Flutter) or once any
+        // activity has started. Otherwise the first screen opens the session (SnagCore.start).
+        val onScreen = context is Activity || ActivityTracker.current != null ||
+            runCatching { ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) }.getOrDefault(false)
+        c.start(foreground = onScreen)
         releaseHeldAttribution(c)
         mainHandler.post {
             lifecycleObserver?.let { ProcessLifecycleOwner.get().lifecycle.removeObserver(it) }

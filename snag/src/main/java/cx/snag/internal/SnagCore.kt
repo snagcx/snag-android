@@ -58,6 +58,8 @@ internal class SnagCore(
     /** `versionName` (no build number), sent as event context. */
     val appVersion: String = "",
     val api: ApiClient = ApiClient(options.apiUrl, appKey, DeviceInfo.sdkVersion),
+    /** The app was updated since it was installed, so it was in use before this launch (it may predate Snag). */
+    val appUpdatedSinceInstall: Boolean = false,
 ) {
     /** Nothing the SDK does in the background may crash the host app: unexpected errors are logged instead. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
@@ -95,6 +97,10 @@ internal class SnagCore(
     @Volatile var sessionId: String? = null; private set
     /** When the current analytics session began. */
     @Volatile var analyticsStartedAt = 0L
+    /** Set by a [start] with no screen on: when it ran. Cleared by the first [onForeground]. */
+    @Volatile private var pendingOpenAt: Long? = null
+    /** Notification taps already handled in this process (key to time), so a tap reported twice counts once. */
+    private val handledTaps = ConcurrentHashMap<String, Long>()
     /** When each paywall was last shown (epoch ms), to measure time on it. */
     private val paywallShownAt = ConcurrentHashMap<String, Long>()
     private var timer: Job? = null
@@ -133,16 +139,29 @@ internal class SnagCore(
 
     fun main(block: () -> Unit) = mainExecutor(Runnable(block))
 
-    fun start() {
-        // Synchronously, so events tracked right after configure() already belong to this session.
-        beginAnalyticsSession()
+    /**
+     * [foreground] false means configure() ran before any screen was on (Application.onCreate, or a process Android
+     * started for a push, a job or a receiver). Nobody has opened the app then, so there is no `app_opened` and no
+     * session yet: [onForeground] does both when a screen appears, and a process that never shows one records none.
+     */
+    fun start(foreground: Boolean = true) {
+        // Snag's first run in an app people already use: they are not new, so their first open isn't a first_open.
+        if (appUpdatedSinceInstall && identity.anonymousId == null) identity.appOpenedBefore = true
+        if (foreground) {
+            // Synchronously, so events tracked right after configure() already belong to this session.
+            beginAnalyticsSession()
+        } else {
+            // Events tracked before the first screen still get a session id; the open itself waits for the screen.
+            sessionId = UUID.randomUUID().toString()
+            pendingOpenAt = System.currentTimeMillis()
+        }
         levels.recoverKilled()
         timer = scope.launch {
             val every = maxOf(1, options.flushIntervalSeconds) * 1000
             while (isActive) { delay(every); refreshConfigIfDue(); queue.flush() }
         }
         scope.launch { refreshConfig() }
-        scope.launch { openSession() }
+        if (foreground) scope.launch { openSession() }
     }
 
     // --- remote config / kill switch --------------------------------------------------------------------------
@@ -219,7 +238,12 @@ internal class SnagCore(
         // Back after 30+ minutes: a new analytics session. ProcessLifecycleOwner also reports the launch itself,
         // whose session start() has just begun, hence the second check.
         val now = System.currentTimeMillis()
-        if (now - lastOpen >= SESSION_GAP_MS && now - analyticsStartedAt >= SESSION_GAP_MS) beginAnalyticsSession()
+        val pending = pendingOpenAt
+        pendingOpenAt = null
+        if (pending != null && now - pending < LAUNCH_WINDOW_MS) {
+            // The launch that configure() saw a moment ago: one session, opened when the process started.
+            beginAnalyticsSession(keepSession = true, atMs = pending)
+        } else if (now - lastOpen >= SESSION_GAP_MS && now - analyticsStartedAt >= SESSION_GAP_MS) beginAnalyticsSession()
         if (api.clock() >= sdkConfig.nextCheckAt) scope.launch { refreshConfig() }
         scope.launch {
             if (System.currentTimeMillis() - lastOpen < SESSION_GAP_MS && session.token != null) {
@@ -406,14 +430,14 @@ internal class SnagCore(
     }
 
     /** New analytics session, and `app_opened` when [SnagOptions.autoCapture] is on. */
-    fun beginAnalyticsSession() {
-        sessionId = UUID.randomUUID().toString()
-        analyticsStartedAt = System.currentTimeMillis()
+    fun beginAnalyticsSession(keepSession: Boolean = false, atMs: Long = System.currentTimeMillis()) {
+        if (!keepSession || sessionId == null) sessionId = UUID.randomUUID().toString()
+        analyticsStartedAt = atMs
         paywallShownAt.clear()
         if (!options.autoCapture) return
         val first = !identity.appOpenedBefore
         identity.appOpenedBefore = true
-        record("app_opened", mapOf("first_open" to first))
+        record("app_opened", mapOf("first_open" to first), atMs)
     }
 
     // --- product analytics (backend docs/PRODUCT_ANALYTICS.md) ------------------------------------------------
@@ -481,6 +505,10 @@ internal class SnagCore(
         const val AD_REVENUE_EVENT = "snag_ad_revenue"
         /** Foregrounding after this long since the last session opened starts a new one (same as iOS). */
         const val SESSION_GAP_MS = 30 * 60_000L
+        /** A screen this soon after a screenless configure() is the same launch (Application.onCreate, then the activity). */
+        const val LAUNCH_WINDOW_MS = 10_000L
+        /** The same tap can arrive from the launch intent and from the app's push library moments apart. */
+        const val TAP_REPEAT_MS = 5_000L
     }
 
     // --- push -------------------------------------------------------------------------------------------------
@@ -495,6 +523,13 @@ internal class SnagCore(
     }
 
     fun handleNotification(n: SnagNotification) {
+        // A delivery is tapped once. Wrappers pick the tap up from the launch intent, and the app's push library may
+        // hand the same one over again.
+        val now = System.currentTimeMillis()
+        val key = n.deliveryId ?: "${n.kind}:${n.conversationId}:${n.link}"
+        val before = handledTaps.put(key, now)
+        if (before != null && (n.deliveryId != null || now - before < TAP_REPEAT_MS)) return
+        if (handledTaps.size > 200) handledTaps.clear()
         n.deliveryId?.let { id -> scope.launch { runCatching { api.request("POST", "sdk/deliveries/${id.pathSegment()}/opened") } } }
         main {
             val handler = cx.snag.Snag.onNotificationOpened

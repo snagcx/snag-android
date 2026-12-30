@@ -9,6 +9,7 @@ import com.android.billingclient.api.BillingFlowParams
 import com.android.billingclient.api.BillingResult
 import com.android.billingclient.api.PendingPurchasesParams
 import com.android.billingclient.api.ProductDetails
+import com.android.billingclient.api.ProductDetailsResponseListener
 import com.android.billingclient.api.Purchase
 import com.android.billingclient.api.QueryProductDetailsParams
 import com.android.billingclient.api.QueryPurchasesParams
@@ -95,7 +96,37 @@ internal object PlayBilling {
     private suspend fun queryDetails(client: BillingClient, productId: String): ProductDetails? = suspendCancellableCoroutine { c ->
         val params = QueryProductDetailsParams.newBuilder().setProductList(listOf(
             QueryProductDetailsParams.Product.newBuilder().setProductId(productId).setProductType(BillingClient.ProductType.SUBS).build())).build()
-        client.queryProductDetailsAsync(params) { _, list -> c.resume(list.firstOrNull()) }
+        client.queryProductDetailsAsync(params, productDetailsListener { list -> if (c.isActive) c.resume(list.firstOrNull()) })
+    }
+
+    /**
+     * Play Billing 8 changed this listener's second argument from `List<ProductDetails>` to a
+     * `QueryProductDetailsResult`. A lambda compiled against one version fails on the other with
+     * AbstractMethodError, so this answers whichever the app's Billing library sends.
+     */
+    private fun productDetailsListener(done: (List<ProductDetails>) -> Unit): ProductDetailsResponseListener {
+        val type = ProductDetailsResponseListener::class.java
+        return java.lang.reflect.Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { proxy, method, args ->
+            if (method.declaringClass == Any::class.java) when (method.name) {
+                "hashCode" -> System.identityHashCode(proxy)
+                "equals" -> proxy === args?.getOrNull(0)
+                else -> "SnagProductDetailsListener"
+            } else {
+                done(productDetailsIn(args?.getOrNull(1)).filterIsInstance<ProductDetails>())
+                null
+            }
+        } as ProductDetailsResponseListener
+    }
+
+    /** The product list from either form of the listener's second argument (see [productDetailsListener]). */
+    internal fun productDetailsIn(arg: Any?): List<*> = when (arg) {
+        null -> emptyList<Any>()
+        is List<*> -> arg
+        else -> try { arg.javaClass.getMethod("getProductDetailsList").invoke(arg) as? List<*> ?: emptyList<Any>() }
+        catch (e: Exception) {
+            cx.snag.internal.Log.w { "Couldn't read Google Play's product details (${e.javaClass.simpleName}). Set Snag.purchaseHandler to buy offers yourself." }
+            emptyList<Any>()
+        }
     }
 }
 

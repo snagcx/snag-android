@@ -88,11 +88,11 @@ internal class TestEnv(val api: FakeApi = FakeApi(), options: SnagOptions = Snag
     val dir: File = Files.createTempDirectory("snagtest").toFile()
     val core = make(options, appKey)
 
-    fun make(options: SnagOptions = SnagOptions(), appKey: String = "pk_test_abcdefghijkl"): SnagCore {
+    fun make(options: SnagOptions = SnagOptions(), appKey: String = "pk_test_abcdefghijkl", appUpdatedSinceInstall: Boolean = false): SnagCore {
         Log.sink = { _, _ -> }
         val c = SnagCore(appKey, options.copy(apiUrl = api.url), kv, secrets, dir,
             { deviceId -> buildJsonObject { put("platform", "android"); put("sdk_version", "test"); deviceId?.let { put("device_id", it) } } },
-            { it.run() }, appVersion = "2.4.0")
+            { it.run() }, appVersion = "2.4.0", appUpdatedSinceInstall = appUpdatedSinceInstall)
         Snag.core = c
         return c
     }

@@ -19,6 +19,15 @@ internal object DeviceInfo {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""
     } catch (_: Exception) { "" }
 
+    /**
+     * True when the app has been updated since it was installed, so it was already in use before this version. On a
+     * fresh install the two times are equal.
+     */
+    fun updatedSinceInstall(context: Context): Boolean = try {
+        val info = context.packageManager.getPackageInfo(context.packageName, 0)
+        info.lastUpdateTime > info.firstInstallTime
+    } catch (_: Exception) { false }
+
     private val STORE_INSTALLERS = setOf(
         "com.android.vending", "com.amazon.venezia", "com.sec.android.app.samsungapps", "com.huawei.appmarket",
     )

@@ -117,6 +117,30 @@ class HardeningTests {
         eventually { assertTrue(e.api.requests.any { it.path == "/v1/sdk/deliveries/d%2F1%3Fx/opened" }) }
     }
 
+    @Test fun aTapReportedTwiceCountsOnce() {
+        val e = env()
+        block { e.core.openSession() }
+        var opened = 0
+        Snag.onNotificationOpened = { opened++ }
+        val n = SnagNotification(SnagNotification.Kind.BROADCAST, "dlv_twice", null, null, null, null)
+        e.core.handleNotification(n) // from the launch intent
+        e.core.handleNotification(n) // again from the app's push library
+        eventually { assertEquals(1, e.api.calls("POST /v1/sdk/deliveries/dlv_twice/opened").size) }
+        Thread.sleep(150)
+        assertEquals(1, e.api.calls("POST /v1/sdk/deliveries/dlv_twice/opened").size)
+        assertEquals(1, opened)
+        Snag.onNotificationOpened = null
+    }
+
+    /** Play Billing 7 hands the listener a list; Billing 8 hands it a result object with `getProductDetailsList()`. */
+    @Test fun productDetailsAreReadFromEitherBillingVersion() {
+        class Billing8Result { @Suppress("unused") fun getProductDetailsList(): List<String> = listOf("p8") }
+        assertEquals(listOf("p7"), PlayBilling.productDetailsIn(listOf("p7")))
+        assertEquals(listOf("p8"), PlayBilling.productDetailsIn(Billing8Result()))
+        assertEquals(emptyList<Any>(), PlayBilling.productDetailsIn(null))
+        assertEquals(emptyList<Any>(), PlayBilling.productDetailsIn("unexpected"))
+    }
+
     // --- messenger ---------------------------------------------------------------------------------------------
 
     private val conv = """{"id":"conv_1","subject":"","status":"open","last_message_at":"2026-11-23T10:00:00Z","last_message_preview":"hi","last_message_author":"agent","unread_count":0,"csat_rating":null,"created_at":"2026-11-23T09:00:00Z"}"""
