@@ -1,0 +1,144 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "cx.snag",
+    "module": "snag-ads",
+    "version": "0.2.6",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "8.11.1"
+    }
+  },
+  "variants": [
+    {
+      "name": "releaseVariantReleaseApiPublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-api"
+      },
+      "dependencies": [
+        {
+          "group": "cx.snag",
+          "module": "snag-android",
+          "version": {
+            "requires": "0.2.6"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.0.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "snag-ads-0.2.6.aar",
+          "url": "snag-ads-0.2.6.aar",
+          "size": 61507,
+          "sha512": "18916233e89780f57da94df186cde0e581e06f44dd2baa74b56b8403991170c99344b287a3f24c5ee2303da556cb741bbf6346001c718debcb71f00aceb652f8",
+          "sha256": "7087186d7e3d2614f7169f04b5a30a4db96153f6baa7359cd4b6c03400ce6825",
+          "sha1": "53ac5a47e6e0bcaabcdbd1b44fe410769c3c04a1",
+          "md5": "22cc7b22c42043da20c772a4d2473f64"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseRuntimePublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-runtime"
+      },
+      "dependencies": [
+        {
+          "group": "com.google.android.gms",
+          "module": "play-services-ads-identifier",
+          "version": {
+            "requires": "18.3.0"
+          }
+        },
+        {
+          "group": "com.android.installreferrer",
+          "module": "installreferrer",
+          "version": {
+            "requires": "2.2"
+          }
+        },
+        {
+          "group": "cx.snag",
+          "module": "snag-android",
+          "version": {
+            "requires": "0.2.6"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.0.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "snag-ads-0.2.6.aar",
+          "url": "snag-ads-0.2.6.aar",
+          "size": 61507,
+          "sha512": "18916233e89780f57da94df186cde0e581e06f44dd2baa74b56b8403991170c99344b287a3f24c5ee2303da556cb741bbf6346001c718debcb71f00aceb652f8",
+          "sha256": "7087186d7e3d2614f7169f04b5a30a4db96153f6baa7359cd4b6c03400ce6825",
+          "sha1": "53ac5a47e6e0bcaabcdbd1b44fe410769c3c04a1",
+          "md5": "22cc7b22c42043da20c772a4d2473f64"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseSourcePublication",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "snag-ads-0.2.6-sources.jar",
+          "url": "snag-ads-0.2.6-sources.jar",
+          "size": 8786,
+          "sha512": "45a6c4102f39fcf2431a94eb31048e4c0b22b6b67f262bfd08526249ffcc2bbc375cd83b6dab87907574944376ba58452badd1c4d3ce0bde72318016057d4ac1",
+          "sha256": "884fbf187a6852fb6f03d549c7d393e8fa4beab529eca8b8b6958c5fc6364243",
+          "sha1": "eb34c6e31956a87a3045dc46a45088687fde2d2a",
+          "md5": "b8fee72d3c47778fbf383d7f23b5f208"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseJavaDocPublication",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "javadoc",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "snag-ads-0.2.6-javadoc.jar",
+          "url": "snag-ads-0.2.6-javadoc.jar",
+          "size": 264297,
+          "sha512": "4896c0974af806b9a899c2d20bc97a4e1f5513401030e528e83c626bdd44cc045c1e422fffbd76c3e98801f967251b29d74fd5456cade3c54eef024719235022",
+          "sha256": "126ee886f5cc06934b11235950e82c97b4968ded8eb61f20839789fe1c51e3f9",
+          "sha1": "368cd2cb30ee9709f14c4d8dba3ffbdadc519bef",
+          "md5": "a5e81cb0b5b0b9ed25da3c99c699a43a"
+        }
+      ]
+    }
+  ]
+}
