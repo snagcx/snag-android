@@ -149,6 +149,29 @@ object Snag {
     @JvmStatic val appAccountToken: String? get() = core?.session?.user?.appAccountToken
     @JvmStatic var onUserChange: ((SnagUser) -> Unit)? = null
 
+    // --- consent ----------------------------------------------------------------------------------------------
+
+    /**
+     * Turns analytics and ads data on or off for this user, for your consent screen. The choice is remembered across
+     * launches (per install; logout doesn't reset it).
+     *
+     * Off stops events (`track`, screens, onboarding, paywalls, levels, `app_opened`), ad revenue, attribution
+     * (`setAttribution`) and the `snag-ads` ad context, and deletes events that were still waiting to be sent.
+     * Support chat, the help center, in-app messages, offers, the cancel flow, referrals, feature flags, push and
+     * purchase status keep working, so a session is still opened. It doesn't delete what Snag already has: use
+     * [deleteUser] for that.
+     *
+     * To collect nothing until the user agrees, configure with `SnagOptions(analyticsEnabled = false)` and call
+     * `setAnalyticsEnabled(true)` when they do.
+     */
+    @JvmStatic
+    fun setAnalyticsEnabled(enabled: Boolean) {
+        core?.setAnalyticsEnabled(enabled) ?: Log.e { "Snag isn't configured; setAnalyticsEnabled ignored" }
+    }
+
+    /** Whether analytics and ads data is being collected. False before `configure`. */
+    @JvmStatic val isAnalyticsEnabled: Boolean get() = core?.analyticsOn ?: false
+
     // --- events -----------------------------------------------------------------------------------------------
 
     @JvmStatic @JvmOverloads

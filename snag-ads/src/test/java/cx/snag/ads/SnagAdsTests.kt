@@ -217,6 +217,29 @@ class AdsEngineTests {
             advertisingIdTimeoutMs = timeoutMs,
         )
 
+    @Test fun nothingIsReadOrSentWhileAnalyticsIsOff() = runBlocking {
+        val sent = CopyOnWriteArrayList<JsonObject>()
+        val reads = AtomicInteger()
+        val on = java.util.concurrent.atomic.AtomicBoolean(false)
+        val store = MemoryAdsStore()
+        val e = AdsEngine(
+            store = store,
+            advertisingId = { reads.incrementAndGet(); AdvertisingId(GAID, false) },
+            referrer = InstallReferrerCache(store, { reads.incrementAndGet(); ReferrerResult.Value("utm_source=x") }),
+            device = { reads.incrementAndGet(); pixel },
+            deviceId = { "dev_1" },
+            send = { sent += it },
+            scope = CoroutineScope(Dispatchers.IO),
+            analyticsEnabled = { on.get() },
+        )
+        assertFalse(e.report())
+        assertEquals(0, reads.get())
+        assertEquals(0, sent.size)
+        on.set(true)
+        assertTrue(e.report())
+        assertEquals(1, sent.size)
+    }
+
     @Test fun allowedSendsFullBodyOnceThenDedupes() = runBlocking {
         val store = MemoryAdsStore()
         val sent = CopyOnWriteArrayList<JsonObject>()

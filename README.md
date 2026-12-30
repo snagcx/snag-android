@@ -25,7 +25,7 @@ dependencyResolutionManagement {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("cx.snag:snag-android:0.2.6")
+    implementation("cx.snag:snag-android:0.2.7")
 }
 ```
 
@@ -235,7 +235,7 @@ to ad networks never get the `AD_ID` permission or the Play services dependency.
 
 ```kotlin
 // app/build.gradle.kts (same version as cx.snag:snag-android)
-implementation("cx.snag:snag-ads:0.2.6")
+implementation("cx.snag:snag-ads:0.2.7")
 
 // Application.onCreate, after Snag.configure
 SnagAds.enable(this)
@@ -266,6 +266,26 @@ Snag.handleNotificationIntent(intent)                   // reply pushes open the
 ```
 
 Upload your FCM service account in the dashboard (Settings → Push credentials).
+
+### Consent
+
+For a consent screen, one switch turns analytics and ads data on or off for the user. The choice is remembered
+across launches.
+
+```kotlin
+// Collect nothing until the user agrees:
+Snag.configure(this, "pk_live_...", SnagOptions(analyticsEnabled = false))
+Snag.setAnalyticsEnabled(true)   // they agreed
+Snag.setAnalyticsEnabled(false)  // they declined, or changed their mind later
+Snag.isAnalyticsEnabled
+```
+
+Off stops events (`track`, screens, onboarding, paywalls, levels, `app_opened`), ad revenue, attribution
+(`setAttribution`) and the `snag-ads` ad context (the advertising ID isn't read), and deletes events still waiting
+to be sent. Support chat, the help center, in-app messages, offers, the cancel flow, referrals, feature flags, push
+and purchase status keep working, so a session with the device details is still opened. It doesn't delete what Snag
+already has: `Snag.deleteUser()` does that. Without `analyticsEnabled = false`, data is collected until you call
+`setAnalyticsEnabled(false)`.
 
 ### Privacy
 

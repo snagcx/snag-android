@@ -131,6 +131,11 @@ internal class Identity(private val kv: KeyValueStore, private val secrets: Secr
         get() = kv.get("$ns.app_opened") == "1"
         set(v) = kv.put("$ns.app_opened", if (v) "1" else null)
 
+    /** The user's answer from `Snag.setAnalyticsEnabled`; null until the app has called it. Not cleared on logout. */
+    var analyticsChoice: Boolean?
+        get() = kv.get("$ns.analytics_choice")?.let { it == "1" }
+        set(v) = kv.put("$ns.analytics_choice", v?.let { if (it) "1" else "0" })
+
     /** Synchronized: the session opening at launch and the first track() must agree on one id. */
     @Synchronized fun ensureAnonymousId(): String = anonymousId
         ?: ("anon_" + java.util.UUID.randomUUID().toString().replace("-", "").lowercase()).also { anonymousId = it }

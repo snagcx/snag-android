@@ -37,6 +37,8 @@ internal class AttributionReporter(
     private val api: ApiClient,
     private val kv: KeyValueStore,
     namespace: String,
+    /** False while the user has analytics switched off: nothing is stored or sent. */
+    private val allowed: () -> Boolean = { true },
 ) {
     private val sentKey = "$namespace.attribution_sent"
     private val pendingKey = "$namespace.attribution_pending"
@@ -98,6 +100,10 @@ internal class AttributionReporter(
 
     /** Record [data] as [provider]'s pending payload (unless it was already accepted or is too big), then send. */
     suspend fun submit(provider: SnagAttributionProvider, data: JsonObject) {
+        if (!allowed()) {
+            Log.i { "Snag.setAttribution ignored: analytics is switched off (Snag.setAnalyticsEnabled)" }
+            return
+        }
         val body = body(provider.wireValue, data)
         val encoded = encode(body)
         val size = encoded.toByteArray(Charsets.UTF_8).size
@@ -117,6 +123,7 @@ internal class AttributionReporter(
 
     /** Send every pending payload. Called after each [submit] and each successful session start. */
     suspend fun flush() = lock.withLock {
+        if (!allowed()) return@withLock
         val pending = pending()
         if (pending.isEmpty()) return@withLock
         for ((provider, body) in pending.entries.toList()) {

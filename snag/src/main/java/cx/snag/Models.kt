@@ -27,6 +27,12 @@ data class SnagOptions(
      * funnels and churn risk. Screens, onboarding and paywalls are only recorded when you call their methods.
      */
     val autoCapture: Boolean = true,
+    /**
+     * Whether analytics and ads data is collected before the app has called [Snag.setAnalyticsEnabled]. Set false to
+     * collect nothing until the user consents. Once `setAnalyticsEnabled` has been called, its value is remembered
+     * and this is ignored.
+     */
+    val analyticsEnabled: Boolean = true,
 )
 
 /** How a paywall was closed (`paywall_closed` `outcome`). */

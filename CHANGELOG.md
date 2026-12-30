@@ -1,3 +1,14 @@
+## 0.2.7 — 2026-12-30
+
+**Consent**
+* New `Snag.setAnalyticsEnabled(enabled)` and `Snag.isAnalyticsEnabled`: one switch for the user's analytics and ads
+  choice, remembered across launches. Off stops events, ad revenue, attribution (`setAttribution`) and the
+  `snag-ads` ad context, and deletes events still waiting to be sent. Support chat, in-app messages, offers,
+  referrals, feature flags, push and purchase status keep working.
+* New `SnagOptions(analyticsEnabled = ...)`, default true. Set false to collect nothing until the user agrees.
+  `SnagOptions` has one more constructor parameter: Kotlin callers using named arguments need no change.
+* `snag-ads` 0.2.7: reads no advertising ID and sends nothing while analytics is off.
+
 ## 0.2.6 — 2026-12-30
 
 **Offers**

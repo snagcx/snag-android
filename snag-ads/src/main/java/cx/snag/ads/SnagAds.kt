@@ -86,6 +86,7 @@ object SnagAds {
             deviceId = { SnagAdsBridge.deviceId },
             send = { SnagAdsBridge.sendAdContext(it) },
             scope = scope,
+            analyticsEnabled = { SnagAdsBridge.isAnalyticsEnabled },
         )
     }
 }

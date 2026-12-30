@@ -49,6 +49,8 @@ internal class AdsEngine(
     private val scope: CoroutineScope,
     now: () -> Long = System::currentTimeMillis,
     private val advertisingIdTimeoutMs: Long = 5_000,
+    /** False while the user has analytics and ads data switched off in the core SDK. */
+    private val analyticsEnabled: () -> Boolean = { true },
 ) {
     val reporter = AdContextReporter(store, now, send)
 
@@ -64,6 +66,7 @@ internal class AdsEngine(
     }
 
     suspend fun report(): Boolean {
+        if (!analyticsEnabled()) return false // off in Snag.setAnalyticsEnabled: nothing is read or sent
         val body = AdContext.build(inputs())
         return reporter.report(body, deviceId())
     }

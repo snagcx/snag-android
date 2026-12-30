@@ -29,6 +29,9 @@ object SnagAdsBridge {
     /** True after `Snag.configure`. */
     @JvmStatic val isConfigured: Boolean get() = Snag.core != null
 
+    /** False while the user has analytics and ads data switched off (`Snag.setAnalyticsEnabled`): send no ad context. */
+    @JvmStatic val isAnalyticsEnabled: Boolean get() = Snag.core?.analyticsOn ?: false
+
     /** True while the current identity has a session token (false until the first session opens, and right after a
      *  logout until the anonymous session reopens). */
     @JvmStatic val isSessionOpen: Boolean get() = Snag.core?.session?.token != null
@@ -50,6 +53,7 @@ object SnagAdsBridge {
     /** `POST /v1/sdk/ad-context` as the current user. Throws [SnagError] when not configured or on a non-2xx. */
     suspend fun sendAdContext(body: JsonObject) {
         val c = Snag.core ?: throw SnagError.NotConfigured()
+        if (!c.analyticsOn) return
         c.api.request("POST", "sdk/ad-context", body)
     }
 

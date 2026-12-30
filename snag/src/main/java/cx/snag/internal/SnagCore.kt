@@ -76,7 +76,10 @@ internal class SnagCore(
     /** Google Play purchase reporting; `purchases.source` is set by the Android layer when Play Billing is present. */
     val purchases = PurchaseReporter(api, kv, identity.ns) { session.user?.id }
     /** Attribution provider payloads ([cx.snag.Snag.setAttribution]). */
-    val attribution = AttributionReporter(api, kv, identity.ns)
+    /** The user's analytics and ads choice (see [setAnalyticsEnabled]). */
+    @Volatile var analyticsOn: Boolean = identity.analyticsChoice ?: options.analyticsEnabled
+        private set
+    val attribution = AttributionReporter(api, kv, identity.ns) { analyticsOn }
     /** Referrals (`Snag.referrals`); `referrals.installReferrer` is set by the Android layer when the library is present. */
     val referrals = cx.snag.ReferralManager(this, identity)
     /** Feature flags and remote config (`Snag.flag`, `Snag.config`, …): last response cached per app key. */
@@ -422,6 +425,7 @@ internal class SnagCore(
 
     /** Queue an event with this session's context. Cheap; never blocks. */
     fun record(name: String, properties: Map<String, Any?>, atMs: Long = System.currentTimeMillis()) {
+        if (!analyticsOn) return
         val ts = isoAt(atMs)
         val props = jsonObjectOf(properties)
         val ctx = EventContext(appVersion, sessionId)
@@ -434,10 +438,39 @@ internal class SnagCore(
         if (!keepSession || sessionId == null) sessionId = UUID.randomUUID().toString()
         analyticsStartedAt = atMs
         paywallShownAt.clear()
-        if (!options.autoCapture) return
+        recordAppOpened(atMs)
+    }
+
+    /** `app_opened` for the current analytics session, when auto-capture and analytics are on. */
+    private fun recordAppOpened(atMs: Long = System.currentTimeMillis()) {
+        if (!options.autoCapture || !analyticsOn) return
         val first = !identity.appOpenedBefore
         identity.appOpenedBefore = true
         record("app_opened", mapOf("first_open" to first), atMs)
+    }
+
+    /**
+     * The user's analytics and ads choice. Off: no events, attribution, ad revenue or ad context, and whatever was
+     * still waiting to be sent is deleted. Support, messages, offers and flags are not affected.
+     */
+    @OptIn(cx.snag.SnagInternalApi::class)
+    fun setAnalyticsEnabled(enabled: Boolean) {
+        identity.analyticsChoice = enabled
+        val was = analyticsOn
+        analyticsOn = enabled
+        if (was == enabled) return
+        if (enabled) {
+            Log.i { "Analytics switched on" }
+            // This launch counts from now: its app_opened (if the app is in use), then what waited for consent.
+            if (sessionId != null) recordAppOpened()
+            if (session.token != null) {
+                scope.launch { attribution.flush() }
+                cx.snag.SnagAdsBridge.sessionOpened(identity.deviceId) // the ad context goes out now
+            }
+        } else {
+            Log.i { "Analytics switched off" }
+            scope.launch(queueWriter) { queue.clear() } // after any add already on its way
+        }
     }
 
     // --- product analytics (backend docs/PRODUCT_ANALYTICS.md) ------------------------------------------------
