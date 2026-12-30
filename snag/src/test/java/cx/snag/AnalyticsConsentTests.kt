@@ -82,6 +82,18 @@ class AnalyticsConsentTests {
         assertEquals(emptyList<String>(), sent(e).filter { it.startsWith("queued_") })
     }
 
+    /** Off and back on in the same session: events resume, and the session keeps its one `app_opened`. */
+    @Test fun offThenOnAddsNoSecondAppOpened() {
+        val e = env()
+        e.core.start()
+        eventually { assertTrue(e.core.session.token != null) }
+        Snag.setAnalyticsEnabled(false)
+        Snag.setAnalyticsEnabled(true)
+        Snag.track("after_back_on")
+        eventually { block { e.core.queue.flush() }; assertTrue("after_back_on" in sent(e)) }
+        assertEquals(1, sent(e).count { it == "app_opened" })
+    }
+
     @Test fun theChoiceIsRememberedAndBeatsTheOption() {
         val e = env()
         assertNull(e.core.identity.analyticsChoice)

@@ -106,6 +106,8 @@ internal class SnagCore(
     private val handledTaps = ConcurrentHashMap<String, Long>()
     /** When each paywall was last shown (epoch ms), to measure time on it. */
     private val paywallShownAt = ConcurrentHashMap<String, Long>()
+    /** The current analytics session already has its `app_opened` (so switching analytics off and on adds no second). */
+    @Volatile private var openRecorded = false
     private var timer: Job? = null
     @Volatile private var unreadInFlight = false
     /** Current remote config (cached value until the background fetch completes). */
@@ -438,12 +440,14 @@ internal class SnagCore(
         if (!keepSession || sessionId == null) sessionId = UUID.randomUUID().toString()
         analyticsStartedAt = atMs
         paywallShownAt.clear()
+        openRecorded = false
         recordAppOpened(atMs)
     }
 
     /** `app_opened` for the current analytics session, when auto-capture and analytics are on. */
     private fun recordAppOpened(atMs: Long = System.currentTimeMillis()) {
-        if (!options.autoCapture || !analyticsOn) return
+        if (!options.autoCapture || !analyticsOn || openRecorded) return
+        openRecorded = true
         val first = !identity.appOpenedBefore
         identity.appOpenedBefore = true
         record("app_opened", mapOf("first_open" to first), atMs)

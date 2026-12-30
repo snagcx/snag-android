@@ -5,6 +5,13 @@
   after it. Nothing queued is sent once analytics is off.
 * `snag-ads` 0.2.8: no changes.
 
+## 0.2.9 — 2026-12-30
+
+**Consent**
+* Fixed: switching analytics off and back on in the same session recorded a second `app_opened`. A session now
+  has one.
+* `snag-ads` 0.2.9: no changes.
+
 ## 0.2.7 — 2026-12-30
 
 **Consent**

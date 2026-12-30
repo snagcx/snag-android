@@ -25,7 +25,7 @@ dependencyResolutionManagement {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("cx.snag:snag-android:0.2.8")
+    implementation("cx.snag:snag-android:0.2.9")
 }
 ```
 
@@ -235,7 +235,7 @@ to ad networks never get the `AD_ID` permission or the Play services dependency.
 
 ```kotlin
 // app/build.gradle.kts (same version as cx.snag:snag-android)
-implementation("cx.snag:snag-ads:0.2.8")
+implementation("cx.snag:snag-ads:0.2.9")
 
 // Application.onCreate, after Snag.configure
 SnagAds.enable(this)
