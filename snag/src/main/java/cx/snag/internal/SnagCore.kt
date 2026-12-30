@@ -81,6 +81,9 @@ internal class SnagCore(
     val flags = FlagStore(api, kv, identity.ns, { identity.userId }, { sdkConfig.enabled }, { sessionId },
         { name, props -> record(name, props) }, { values -> main { cx.snag.Snag.notifyFlagsChanged(values) } })
 
+    /** Levels: attempts, durations and one ending per start (games). */
+    val levels = LevelTracker(kv, identity.ns) { name, props, at -> record(name, props, at) }
+
     private val _sessionChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
     /** Emits after identify/logout finish (a different user may be signed in). */
     val sessionChanges: SharedFlow<Unit> = _sessionChanges
@@ -133,6 +136,7 @@ internal class SnagCore(
     fun start() {
         // Synchronously, so events tracked right after configure() already belong to this session.
         beginAnalyticsSession()
+        levels.recoverKilled()
         timer = scope.launch {
             val every = maxOf(1, options.flushIntervalSeconds) * 1000
             while (isActive) { delay(every); refreshConfigIfDue(); queue.flush() }
@@ -211,6 +215,7 @@ internal class SnagCore(
 
     fun onForeground() {
         foreground = true
+        levels.resume(LevelTracker.Pause.BACKGROUND)
         // Back after 30+ minutes: a new analytics session. ProcessLifecycleOwner also reports the launch itself,
         // whose session start() has just begun, hence the second check.
         val now = System.currentTimeMillis()
@@ -226,6 +231,7 @@ internal class SnagCore(
 
     fun onBackground() {
         foreground = false
+        levels.pause(LevelTracker.Pause.BACKGROUND)
         realtime.stop()
         scope.launch { queue.flush() }
     }
@@ -270,6 +276,7 @@ internal class SnagCore(
         val old = identity.anonymousId?.let { identity.token(it) } ?: session.token
         flags.clearForUserChange()
         session.retire()
+        levels.reset()
         setUnread(0)
         realtime.stop()
         inApp.userChanged()
@@ -444,6 +451,10 @@ internal class SnagCore(
 
     fun purchaseRestored(productId: String?) =
         record("purchase_restored", productId?.takeIf { it.isNotEmpty() }?.let { mapOf("product_id" to it) } ?: emptyMap())
+
+    fun tutorialCompleted(seconds: Double?) =
+        record("tutorial_completed", seconds?.takeIf { it.isFinite() && it >= 0 }
+            ?.let { mapOf("duration_s" to LevelTracker.rounded(it)) } ?: emptyMap())
 
     /**
      * Queues `snag_ad_revenue` (reserved name, so it skips [EventQueue.validate]). `value` goes out as a plain decimal

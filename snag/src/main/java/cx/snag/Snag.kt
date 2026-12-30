@@ -227,6 +227,53 @@ object Snag {
         core?.purchaseRestored(productId) ?: Log.e { "Snag isn't configured; dropped purchase_restored" }
     }
 
+    // --- games ------------------------------------------------------------------------------------------------
+    // Levels and the tutorial (event names and properties: backend docs/GAME_REPORTS.md). Snag counts the attempts
+    // and measures the time, so a game only says what happened: `attempt` goes up each time the same level is
+    // started and survives a relaunch; each start gets at most one ending; `duration_s` leaves out the background
+    // and time between levelPaused() and levelResumed(). Going to the background isn't a quit: if the app is killed
+    // mid-level, `level_quit` is sent on the next launch.
+
+    /** Records starting a level (`level_started`). Call it again for each retry. Levels are numbered from 1. */
+    @JvmStatic
+    fun levelStarted(level: Int) {
+        core?.levels?.start(level) ?: Log.e { "Snag isn't configured; dropped level_started" }
+    }
+
+    /** Records finishing the level (`level_completed`). Ignored, with a warning, unless that level was started. */
+    @JvmStatic @JvmOverloads
+    fun levelCompleted(level: Int, score: Int? = null) {
+        core?.levels?.end(level, "level_completed", score?.let { mapOf("score" to it) } ?: emptyMap())
+            ?: Log.e { "Snag isn't configured; dropped level_completed" }
+    }
+
+    /** Records losing the level (`level_failed`). `reason` is a short name such as `time_up`. */
+    @JvmStatic @JvmOverloads
+    fun levelFailed(level: Int, reason: String? = null) {
+        core?.levels?.end(level, "level_failed", reason?.takeIf { it.isNotEmpty() }?.let { mapOf("reason" to it.take(100)) } ?: emptyMap())
+            ?: Log.e { "Snag isn't configured; dropped level_failed" }
+    }
+
+    /** Records leaving the level before it ended (`level_quit`), for example from a pause menu. */
+    @JvmStatic
+    fun levelQuit(level: Int) {
+        core?.levels?.end(level, "level_quit") ?: Log.e { "Snag isn't configured; dropped level_quit" }
+    }
+
+    /** Stops the level's clock (a pause menu, an ad). Backgrounding the app does this on its own. */
+    @JvmStatic
+    fun levelPaused() { core?.levels?.pause(cx.snag.internal.LevelTracker.Pause.GAME) }
+
+    /** Starts the level's clock again. */
+    @JvmStatic
+    fun levelResumed() { core?.levels?.resume(cx.snag.internal.LevelTracker.Pause.GAME) }
+
+    /** Records finishing the tutorial (`tutorial_completed`), with how long it took if you measured it. */
+    @JvmStatic @JvmOverloads
+    fun tutorialCompleted(seconds: Double? = null) {
+        core?.tutorialCompleted(seconds) ?: Log.e { "Snag isn't configured; dropped tutorial_completed" }
+    }
+
     // --- ad revenue -------------------------------------------------------------------------------------------
 
     /**

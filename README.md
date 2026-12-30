@@ -25,7 +25,7 @@ dependencyResolutionManagement {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("cx.snag:snag-android:0.2.4")
+    implementation("cx.snag:snag-android:0.2.5")
 }
 ```
 
@@ -136,6 +136,25 @@ Google Play, not from these calls.
 Snag.configure(this, "pk_live_…", SnagOptions(autoCapture = false))       // no app_opened
 ```
 
+### Games: levels
+
+For the dashboard's game reports (Settings → Game reports). Say what happened; the SDK counts attempts and measures the
+time:
+
+```kotlin
+Snag.levelStarted(3)                          // each retry too
+Snag.levelCompleted(3, score = 1200)          // or levelFailed(3, reason = "time_up"), or levelQuit(3)
+Snag.levelPaused(); Snag.levelResumed()       // your pause menu, or while an ad plays
+Snag.tutorialCompleted(seconds = 41.0)
+```
+
+- **Attempts** go up each time the same level is started, and survive a relaunch.
+- Each start gets **at most one ending**. An ending without a matching start is ignored, with a warning in the log.
+- **Duration** leaves out time in the background and time between `levelPaused()` and `levelResumed()`.
+- Going to the background isn't a quit. If the app is killed mid-level, `level_quit` is sent on the next launch.
+
+[Game analytics guide](https://docs.snag.cx/guides/game-analytics)
+
 ### Ad revenue (AdMob)
 
 Report what each ad impression earned, so the dashboard shows ad revenue next to subscriptions and in-app purchases
@@ -216,7 +235,7 @@ to ad networks never get the `AD_ID` permission or the Play services dependency.
 
 ```kotlin
 // app/build.gradle.kts (same version as cx.snag:snag-android)
-implementation("cx.snag:snag-ads:0.2.4")
+implementation("cx.snag:snag-ads:0.2.5")
 
 // Application.onCreate, after Snag.configure
 SnagAds.enable(this)

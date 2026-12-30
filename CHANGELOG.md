@@ -1,3 +1,11 @@
+## 0.2.5 — 2026-12-29
+
+**Games**
+* New `Snag.levelStarted`, `levelCompleted`, `levelFailed`, `levelQuit`, `levelPaused`, `levelResumed` and
+  `tutorialCompleted`, for Snag's game reports. The SDK counts attempts per level (kept across launches and cleared on
+  logout or a user switch), measures play time without pauses and background, and sends at most one ending per start.
+  A level left open when the app is killed gets its `level_quit` on the next launch.
+
 ## 0.2.4 — 2026-12-27
 
 **New: `cx.snag:snag-ads`** (optional module, same version as `cx.snag:snag-android`)
