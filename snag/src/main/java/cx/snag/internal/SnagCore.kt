@@ -606,6 +606,7 @@ internal class SnagCore(
         /** The same tap can arrive from the launch intent and from the app's push library moments apart. */
         const val TAP_REPEAT_MS = 5_000L
         const val TAP_KEY = "notification_tap_key"
+        const val SERVER_TAP_KEY = "server_tap_key"
     }
 
     // --- push -------------------------------------------------------------------------------------------------
@@ -615,8 +616,26 @@ internal class SnagCore(
     }
 
     suspend fun registerPush(token: String) {
-        try { api.request("PUT", "sdk/push-token", buildJsonObject { put("push_token", token); put("provider", "fcm") }) }
-        catch (e: Exception) { Log.w { "Couldn't register the push token: ${e.message}" } }
+        try {
+            val r = api.request("PUT", "sdk/push-token", buildJsonObject { put("push_token", token); put("provider", "fcm") })
+            // The key Snag signs this device's pushes with: lets a tap on a push the system showed be told from a forged one.
+            (r as? JsonObject)?.nonEmpty("tap_key")?.let { secretStore.put(SERVER_TAP_KEY, it) }
+        } catch (e: Exception) { Log.w { "Couldn't register the push token: ${e.message}" } }
+    }
+
+    /**
+     * True when [signature] is Snag's HMAC of [raw] (the `snag` payload exactly as it arrived) under the key the
+     * server gave this device. Pushes the system shows while the app is in the background carry it as `snag_sig`.
+     */
+    fun isServerSigned(raw: String, signature: String?): Boolean {
+        if (signature.isNullOrEmpty()) return false
+        val key = secretStore.get(SERVER_TAP_KEY) ?: return false
+        return try {
+            val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+            mac.init(javax.crypto.spec.SecretKeySpec(key.toByteArray(), "HmacSHA256"))
+            val expected = mac.doFinal(raw.toByteArray()).joinToString("") { "%02x".format(it) }
+            java.security.MessageDigest.isEqual(expected.toByteArray(), signature.lowercase().toByteArray())
+        } catch (e: Exception) { false }
     }
 
     /**

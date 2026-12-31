@@ -18,7 +18,7 @@ class ReferralTests {
 
     @After fun tearDown() {
         env.close()
-        SnagReferrals.onCustomReward = null; Snag.onDeepLink = null; Snag.purchaseHandler = null
+        SnagReferrals.onCustomReward = null; SnagReferrals.onCustomRewardAsync = null; Snag.onDeepLink = null; Snag.purchaseHandler = null
     }
 
     private fun obj(s: String) = SnagJson.parseToJsonElement(s) as JsonObject
@@ -221,12 +221,36 @@ class ReferralTests {
 
         // custom: the app's handler decides.
         val custom = info.rewards[3].copy(status = "ready")
+        val claim = "POST /v1/sdk/referrals/rewards/rwd_4/claim"
         assertFalse(block { SnagReferrals.redeem(custom) }) // no handler
+        assertEquals(0, env.api.calls(claim).size)
+
+        // The reward is claimed on the server first. Held elsewhere (a second tap, another device) or already
+        // redeemed: the handler isn't run.
+        var grants = 0
+        SnagReferrals.onCustomReward = { grants += 1; true }
+        env.api.always(claim, env.api.json(200, """{"claimed":false,"status":"ready"}"""))
+        assertFalse(block { SnagReferrals.redeem(custom) })
+        env.api.always(claim, env.api.json(200, """{"claimed":false,"status":"redeemed"}"""))
+        assertFalse(block { SnagReferrals.redeem(custom) })
+        assertEquals(0, grants)
+        assertEquals(0, env.api.calls("POST /v1/sdk/referrals/rewards/rwd_4/redeemed").size)
+
+        // Ours, but the app says no: the claim is given back.
+        env.api.always(claim, env.api.json(200, """{"claimed":true,"status":"ready"}"""))
         SnagReferrals.onCustomReward = { false }
         assertFalse(block { SnagReferrals.redeem(custom) })
+        assertEquals(1, env.api.calls("POST /v1/sdk/referrals/rewards/rwd_4/release").size)
+
         SnagReferrals.onCustomReward = { it.value == """{"badge":"gold"}""" }
         assertTrue(block { SnagReferrals.redeem(custom) })
         assertEquals(1, env.api.calls("POST /v1/sdk/referrals/rewards/rwd_4/redeemed").size)
+
+        // A suspending handler is used when set.
+        SnagReferrals.onCustomRewardAsync = { kotlinx.coroutines.delay(20); it.id == "rwd_4" }
+        SnagReferrals.onCustomReward = { false }
+        assertTrue(block { SnagReferrals.redeem(custom) })
+        assertEquals(2, env.api.calls("POST /v1/sdk/referrals/rewards/rwd_4/redeemed").size)
     }
 
     // --- Install Referrer ----------------------------------------------------------------------------------

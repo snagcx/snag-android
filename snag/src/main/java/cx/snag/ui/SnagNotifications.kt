@@ -18,6 +18,8 @@ internal object SnagNotifications {
     const val CHANNEL = "snag_messages"
     /** Carries [cx.snag.internal.SnagCore.tapProof] for a notification shown here, so its tap can be told from a forged one. */
     const val PROOF_EXTRA = "snag_proof"
+    /** Snag's signature of the `snag` payload, sent with every push (data key and, on a tap, intent extra). */
+    const val SIGNATURE_EXTRA = "snag_sig"
 
     /** The FCM `snag` data value is a JSON-encoded string. */
     fun parse(raw: String): SnagNotification? = try {

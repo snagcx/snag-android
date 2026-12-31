@@ -20,7 +20,10 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.resume
+import kotlin.coroutines.startCoroutine
 
 // Referrals (backend docs/REFERRALS.md). Public models decode §7 JSON leniently: unknown fields are ignored and
 // unknown enum values are kept as raw strings.
@@ -149,8 +152,20 @@ enum class SnagReferralSource(val wireValue: String) {
  * ```
  */
 object SnagReferrals {
-    /** Grants a `custom` reward. Return true when it was granted (it's then reported as redeemed). Runs on the main thread. */
+    /**
+     * Grants a `custom` reward. Return true when it was granted (it's then reported as redeemed). Runs on the main thread.
+     *
+     * Snag reserves the reward on its servers before calling this, so it runs once per reward however often Redeem is
+     * tapped and on however many devices. If your app is killed mid-grant the reward can be tried again a couple of
+     * minutes later, so key what you grant on `reward.id`.
+     */
     @JvmStatic var onCustomReward: ((SnagReferralReward) -> Boolean)? = null
+
+    /**
+     * [onCustomReward] for a grant that has to wait on something (your server, usually). Used instead of
+     * [onCustomReward] when both are set. Called on the main thread.
+     */
+    @JvmStatic var onCustomRewardAsync: (suspend (SnagReferralReward) -> Boolean)? = null
 
     private fun core(): SnagCore = Snag.core ?: throw SnagError.NotConfigured()
 
@@ -371,14 +386,33 @@ internal class ReferralManager(private val core: SnagCore, private val identity:
                 Snag.redeem(activity, core.offer(id))
             }
             "custom" -> {
+                val waiting = SnagReferrals.onCustomRewardAsync
                 val handler = SnagReferrals.onCustomReward
-                    ?: run { Log.w { "A custom referral reward needs Snag.referrals.onCustomReward" }; return false }
-                onMain { handler(reward) }
+                if (waiting == null && handler == null) { Log.w { "A custom referral reward needs Snag.referrals.onCustomReward" }; return false }
+                // Reserved on the server first: a second tap, call or device gets "not yours" and grants nothing.
+                val claim = core.api.request("POST", "sdk/referrals/rewards/${reward.id.pathSegment()}/claim") as? JsonObject
+                if (claim?.bool("claimed") != true) {
+                    Log.i { "Referral reward ${reward.id} is ${if (claim?.str("status") == "redeemed") "already redeemed" else "being granted elsewhere"}; nothing to redeem" }
+                    return false
+                }
+                val granted = try {
+                    if (waiting != null) onMainSuspending { waiting(reward) } else onMain { handler!!(reward) }
+                } catch (e: Throwable) {
+                    mark(reward.id, "release")
+                    throw e
+                }
+                if (!granted) mark(reward.id, "release")
+                granted
             }
             else -> false
         }
         if (done && reward.status != "redeemed") mark(reward.id, "redeemed")
         return done
+    }
+
+    /** Starts [block] on the main thread and waits for it to finish. */
+    private suspend fun <T> onMainSuspending(block: suspend () -> T): T = suspendCancellableCoroutine { c ->
+        core.main { block.startCoroutine(Continuation(EmptyCoroutineContext) { c.resumeWith(it) }) }
     }
 
     private suspend fun <T> onMain(block: () -> T): T = suspendCancellableCoroutine { c ->

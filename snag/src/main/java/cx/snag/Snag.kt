@@ -456,19 +456,23 @@ object Snag {
     fun handleNotificationIntent(intent: Intent?): Boolean {
         val raw = intent?.getStringExtra("snag") ?: return false
         val proof = intent.getStringExtra(SnagNotifications.PROOF_EXTRA)
+        val signature = intent.getStringExtra(SnagNotifications.SIGNATURE_EXTRA)
         intent.removeExtra("snag")
         intent.removeExtra(SnagNotifications.PROOF_EXTRA)
+        intent.removeExtra(SnagNotifications.SIGNATURE_EXTRA)
         val n = SnagNotifications.parse(raw) ?: return false
-        // Only a notification this install posted carries a valid proof; any app can send the bare extra.
-        core?.let { it.handleNotification(n, trusted = it.isOwnTap(raw, proof)) }
+        // Any app can send the bare extra. A notification this install posted carries its own proof, and a push the
+        // system showed carries Snag's signature.
+        core?.let { it.handleNotification(n, trusted = it.isOwnTap(raw, proof) || it.isServerSigned(raw, signature)) }
         return true
     }
 
     /** Report an opened notification and route it (messenger for replies, deep link, or onNotificationOpened). */
     @JvmStatic
     fun handleNotification(data: Map<String, String>): Boolean {
-        val n = SnagNotifications.parse(data["snag"] ?: return false) ?: return false
-        core?.handleNotification(n)
+        val raw = data["snag"] ?: return false
+        val n = SnagNotifications.parse(raw) ?: return false
+        core?.let { it.handleNotification(n, trusted = it.isServerSigned(raw, data[SnagNotifications.SIGNATURE_EXTRA])) }
         return true
     }
 

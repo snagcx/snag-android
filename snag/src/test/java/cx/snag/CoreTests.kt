@@ -253,6 +253,33 @@ class CoreTests {
         } finally { Snag.onDeepLink = null }
     }
 
+    @Test fun aPushSignedByTheServerIsTrustedOnTap() {
+        val e = env()
+        e.api.always("PUT /v1/sdk/push-token", e.api.json(200, """{"tap_key":"3f1c9a7e"}"""))
+        block { e.core.openSession() }
+        Snag.onNotificationOpened = null
+        Snag.onDeepLink = null
+        var sheets = 0
+        e.core.showReferrals = { sheets += 1 }
+        val raw = """{"type":"campaign","delivery_id":"d9","link":"snag://referrals?code=FRIEND"}"""
+        // What the backend sends as `snag_sig` for this payload under this key (HMAC-SHA256, hex).
+        val sig = "8eb0851d0708f6b1161971292f1a0829f2134045ae136c11c39300eee346fc03"
+        // Before the device has its key, nothing is trusted.
+        assertFalse(e.core.isServerSigned(raw, sig))
+        e.core.setPushToken("fcm-abc")
+        eventually { assertTrue(e.core.isServerSigned(raw, sig)) }
+        assertFalse(e.core.isServerSigned(raw.replace("FRIEND", "EVIL"), sig))
+        assertFalse(e.core.isServerSigned(raw, null))
+        assertFalse(e.core.isServerSigned(raw, ""))
+        assertFalse(e.core.isServerSigned(raw, "00"))
+        // A forged tap with the same link opens the sheet; the signed one claims the code.
+        assertTrue(Snag.handleNotification(mapOf("snag" to raw.replace("d9", "d8"), "snag_sig" to sig)))
+        eventually { assertEquals(1, sheets) }
+        assertEquals(0, e.api.calls("POST /v1/sdk/referrals/claim").size)
+        assertTrue(Snag.handleNotification(mapOf("snag" to raw, "snag_sig" to sig)))
+        eventually { assertEquals(1, e.api.calls("POST /v1/sdk/referrals/claim").size) }
+    }
+
     @Test fun jsonBridge() {
         val o = jsonObjectOf(mapOf("s" to "x", "i" to 3, "d" to 1.5, "b" to true, "n" to null, "l" to listOf(1, "a"), "m" to mapOf("k" to "v")))
         assertEquals(JsonPrimitive("x"), o["s"])

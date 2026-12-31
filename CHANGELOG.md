@@ -1,3 +1,19 @@
+## 0.2.11 — 2026-12-31
+
+**Push**
+* Snag now signs each push it sends with a key only your install and Snag hold (the key arrives when the push token
+  is registered). A tap on a signed push is trusted in full, including pushes Android showed itself while the app
+  was in the background: its link opens as you set it up, and a referral link in it claims the code. Unsigned taps
+  keep the careful handling added in 0.2.10. Nothing to change in your app.
+
+**Referrals**
+* A `custom` reward is now reserved on Snag's servers before your `onCustomReward` handler runs, so it is granted
+  once however often Redeem is tapped and on however many of the user's devices. If the handler returns false the
+  reservation is given back and the user can try again. If the app is killed mid-grant the reward can be tried
+  again about two minutes later, so keep keying what you grant on `reward.id`.
+* New `Snag.referrals.onCustomRewardAsync`: the same handler as a suspending function, for grants that wait on
+  your server. Used instead of `onCustomReward` when both are set.
+
 ## 0.2.10 — 2026-12-31
 
 **Push**
