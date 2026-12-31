@@ -69,6 +69,7 @@ internal class SnagCore(
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private val queueWriter = Dispatchers.IO.limitedParallelism(1)
     val identity = Identity(kv, secrets, appKey)
+    private val secretStore = secrets
     val session = SessionManager(api, identity, deviceInfo)
     val queue = EventQueue(api, File(queueDir, "events-${identity.suffix}.json"), options.maxQueuedEvents, session, allowed = { analyticsOn })
     val realtime = RealtimeClient(options.apiUrl, appKey, session, api.http, scope)
@@ -116,6 +117,8 @@ internal class SnagCore(
 
     /** UI hooks (installed by the Android layer). */
     var openUrl: (String) -> Unit = {}
+    /** Opens a notification's link: like [openUrl], but never into a component of this app that isn't exported. */
+    var openNotificationUrl: (String) -> Unit = { openUrl(it) }
     var showMessenger: (conversationId: String?, startNew: Boolean) -> Unit = { _, _ -> }
     var showReferrals: () -> Unit = {}
 
@@ -368,12 +371,36 @@ internal class SnagCore(
         }
     }
 
+    /**
+     * Erases the user who is current when this is called. The identity (generation, anonymous id, token) is
+     * captured here, as identify and setTraits do, so a logout or identify() that follows before this job runs
+     * can't make it erase the next user: the DELETE goes out with the captured user's own token.
+     */
     fun deleteUser(callback: ((Result<Unit>) -> Unit)?) {
+        val g = session.generation
+        val calledAs = identity.anonymousId
+        val savedToken = calledAs?.let { identity.token(it) } ?: session.token
         serially(callback) {
-            api.request("DELETE", "sdk/user/delete")
-            val anon = identity.anonymousId
+            var anon = calledAs
+            var token = savedToken
+            if (session.generation == g) {
+                // Still the current user: use (or open) their session, and keep it only if it's still theirs.
+                val t = session.ready()
+                if (session.generation == g) { token = t; anon = anon ?: identity.anonymousId }
+            }
+            val asUser = token ?: throw IdentityChanged()
+            try { api.requestAs(asUser, "DELETE", "sdk/user/delete") } catch (e: cx.snag.SnagError.Api) {
+                // An expired token is renewed for this same identity only; reauthenticate() refuses a newer one.
+                if (e.status != 401) throw e
+                api.requestAs(session.reauthenticate(g, asUser), "DELETE", "sdk/user/delete")
+            }
             queue.clear(anon)
             anon?.let { identity.forgetRetired(it) } // erased: not kept as a retired identity
+            if (session.generation != g) {
+                // Signed out or switched since the call: that identity change stands, only the erased user is cleaned up.
+                anon?.let { a -> identity.retiredIdentities = identity.retiredIdentities.filter { it.anonymousId != a } }
+                return@serially Unit
+            }
             retireIdentity()
             anon?.let { a -> identity.retiredIdentities = identity.retiredIdentities.filter { it.anonymousId != a } }
             lastOpen = System.currentTimeMillis()
@@ -546,6 +573,7 @@ internal class SnagCore(
         const val LAUNCH_WINDOW_MS = 10_000L
         /** The same tap can arrive from the launch intent and from the app's push library moments apart. */
         const val TAP_REPEAT_MS = 5_000L
+        const val TAP_KEY = "notification_tap_key"
     }
 
     // --- push -------------------------------------------------------------------------------------------------
@@ -559,7 +587,30 @@ internal class SnagCore(
         catch (e: Exception) { Log.w { "Couldn't register the push token: ${e.message}" } }
     }
 
-    fun handleNotification(n: SnagNotification) {
+    /**
+     * Proof for a notification this install posts itself: an HMAC of the payload under a key kept in the secret
+     * store. A tap that carries it came from our own notification; another app can't produce it.
+     */
+    fun tapProof(raw: String): String? = try {
+        val key = secretStore.get(TAP_KEY) ?: ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+            .joinToString("") { "%02x".format(it) }.also { secretStore.put(TAP_KEY, it) }
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec(key.toByteArray(), "HmacSHA256"))
+        mac.doFinal(raw.toByteArray()).joinToString("") { "%02x".format(it) }
+    } catch (e: Exception) { Log.w { "Couldn't sign a notification tap: ${e.message}" }; null }
+
+    fun isOwnTap(raw: String, proof: String?): Boolean {
+        if (proof == null || secretStore.get(TAP_KEY) == null) return false
+        val expected = tapProof(raw) ?: return false
+        return java.security.MessageDigest.isEqual(expected.toByteArray(), proof.toByteArray())
+    }
+
+    /**
+     * [trusted] is true only for a tap on a notification this install posted ([isOwnTap]). Anything else (a push
+     * the system showed in the background, a payload handed over by the app) may have been made up by another app
+     * on the device, so its link is routed with care: see [openNotificationLink].
+     */
+    fun handleNotification(n: SnagNotification, trusted: Boolean = false) {
         // A delivery is tapped once. Wrappers pick the tap up from the launch intent, and the app's push library may
         // hand the same one over again.
         val now = System.currentTimeMillis()
@@ -574,8 +625,23 @@ internal class SnagCore(
                 handler != null -> handler(n)
                 cx.snag.Snag.opensMessengerForReplies && n.kind == SnagNotification.Kind.REPLY && n.conversationId != null ->
                     showMessenger(n.conversationId, false)
-                n.link != null -> perform(SnagInAppMessage.Action.DeepLink(n.link))
+                n.link != null -> openNotificationLink(n.link, trusted)
             }
+        }
+    }
+
+    /** Runs on the main thread. A notification's link, unlike an in-app message's, isn't authenticated by the API. */
+    private fun openNotificationLink(url: String, trusted: Boolean) {
+        if (cx.snag.ReferralLinks.isSnagReferralsUrl(url)) {
+            // An invite code is claimed without asking, so only for a tap we can prove; otherwise show the sheet.
+            if (trusted || cx.snag.ReferralLinks.parse(url) !is cx.snag.ReferralLinks.Link.Claim) cx.snag.SnagReferrals.handle(url)
+            else { Log.w { "Ignored the invite code in an unverified notification tap; showing referrals instead" }; showReferrals() }
+            return
+        }
+        when (NotificationLinks.check(url)) {
+            NotificationLinks.Kind.BLOCKED -> Log.w { "Ignored a notification link with a scheme Snag doesn't open" }
+            NotificationLinks.Kind.APP_ONLY -> if (cx.snag.Snag.onDeepLink?.invoke(url) != true) Log.i { "No handler took the notification link" }
+            NotificationLinks.Kind.OPEN -> if (cx.snag.Snag.onDeepLink?.invoke(url) != true) openNotificationUrl(url)
         }
     }
 

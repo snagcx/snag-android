@@ -46,6 +46,46 @@ class IdentityTests {
         assertNotEquals(tokenA, sent.single { "b_event" in it.second }.first)
     }
 
+    /** deleteUser() erases the user who was current when it was called, whatever identity call comes next. */
+    @Test fun deleteUserFollowedByLogoutErasesTheUserWhoAsked() {
+        val e = env()
+        block { e.core.openSession() }
+        block { e.core.identify("usr_a", null, null) }
+        val tokenA = e.core.session.token
+        val anonA = e.core.identity.anonymousId
+        // An earlier identity call is still on the network, so deleteUser waits behind it while logout runs at once.
+        e.api.enqueue("PATCH /v1/sdk/user", e.api.session(identified = true, userId = "usr_a").setBodyDelay(400, TimeUnit.MILLISECONDS))
+        Snag.setTraits(SnagTraits(name = "A"))
+        val done = java.util.concurrent.CountDownLatch(1)
+        var result: Result<Unit>? = null
+        Snag.deleteUser { result = it; done.countDown() }
+        Snag.logout()
+        assertTrue(done.await(5, TimeUnit.SECONDS))
+        assertTrue(result!!.isSuccess)
+        val deletes = e.api.calls("DELETE /v1/sdk/user/delete")
+        assertEquals(1, deletes.size)
+        assertEquals(tokenA, deletes.single().token)
+        // The erased user leaves nothing behind to send, and the logout still stands.
+        assertTrue(e.core.identity.retiredIdentities.none { it.anonymousId == anonA })
+        assertNull(e.core.identity.userId)
+    }
+
+    @Test fun deleteUserFollowedByIdentifyNeverErasesTheNextUser() {
+        val e = env()
+        block { e.core.openSession() }
+        block { e.core.identify("usr_a", null, null) }
+        val tokenA = e.core.session.token
+        e.api.enqueue("PATCH /v1/sdk/user", e.api.session(identified = true, userId = "usr_a").setBodyDelay(400, TimeUnit.MILLISECONDS))
+        Snag.setTraits(SnagTraits(name = "A"))
+        val done = java.util.concurrent.CountDownLatch(1)
+        Snag.deleteUser { done.countDown() }
+        Snag.identify("usr_b")
+        assertTrue(done.await(5, TimeUnit.SECONDS))
+        eventually { assertEquals("usr_b", e.core.identity.userId) }
+        val deletes = e.api.calls("DELETE /v1/sdk/user/delete")
+        assertEquals(listOf(tokenA), deletes.map { it.token })
+    }
+
     @Test fun logoutIsImmediateEvenOffline() {
         val e = env()
         block { e.core.openSession() }

@@ -182,6 +182,44 @@ class CoreTests {
         eventually { assertEquals(1, e.api.calls("POST /v1/sdk/deliveries/dlv_9/opened").size) }
     }
 
+    /** A tap's payload is a plain intent extra that any app can send, so an unproven tap gets no risky routing. */
+    @Test fun unprovenNotificationTapsAreRoutedWithCare() {
+        val e = env()
+        block { e.core.openSession() }
+        Snag.onNotificationOpened = null
+        val routed = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val opened = java.util.concurrent.CopyOnWriteArrayList<String>()
+        var sheets = 0
+        Snag.onDeepLink = { routed += it; false }
+        e.core.openNotificationUrl = { opened += it }
+        e.core.showReferrals = { sheets += 1 }
+        fun tap(id: String, link: String) = """{"type":"campaign","delivery_id":"$id","link":"$link"}"""
+        try {
+            // An invite code is never claimed from a tap the SDK can't prove it posted.
+            assertTrue(Snag.handleNotification(mapOf("snag" to tap("d1", "snag://referrals?code=EVIL"))))
+            eventually { assertEquals(1, sheets) }
+            assertEquals(0, e.api.calls("POST /v1/sdk/referrals/claim").size)
+            // Schemes that carry an intent, read local data or run script go nowhere.
+            for ((i, link) in listOf("intent://x#Intent;component=a/.B;end", "file:///data/data/app/secret", "content://app.provider/x",
+                "javascript:alert(1)").withIndex()) Snag.handleNotification(mapOf("snag" to tap("b$i", link)))
+            // Ordinary links still reach the app's handler, then the checked opener.
+            Snag.handleNotification(mapOf("snag" to tap("d2", "https://example.com/offer")))
+            Snag.handleNotification(mapOf("snag" to tap("d3", "myapp://paywall")))
+            Snag.handleNotification(mapOf("snag" to tap("d4", "/settings")))
+            eventually { assertEquals(listOf("https://example.com/offer", "myapp://paywall", "/settings"), routed.toList()) }
+            assertEquals(listOf("https://example.com/offer", "myapp://paywall"), opened.toList())
+            // A proven tap (the proof this install attached when it posted the notification) may claim.
+            val own = tap("d5", "snag://referrals?code=FRIEND")
+            val proof = e.core.tapProof(own)
+            assertTrue(e.core.isOwnTap(own, proof))
+            assertFalse(e.core.isOwnTap(tap("d5", "snag://referrals?code=EVIL"), proof))
+            assertFalse(e.core.isOwnTap(own, null))
+            assertFalse(e.core.isOwnTap(own, "00"))
+            e.core.handleNotification(cx.snag.ui.SnagNotifications.parse(own)!!, trusted = true)
+            eventually { assertEquals(1, e.api.calls("POST /v1/sdk/referrals/claim").size) }
+        } finally { Snag.onDeepLink = null }
+    }
+
     @Test fun jsonBridge() {
         val o = jsonObjectOf(mapOf("s" to "x", "i" to 3, "d" to 1.5, "b" to true, "n" to null, "l" to listOf(1, "a"), "m" to mapOf("k" to "v")))
         assertEquals(JsonPrimitive("x"), o["s"])

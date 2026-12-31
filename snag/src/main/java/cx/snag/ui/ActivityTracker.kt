@@ -33,10 +33,19 @@ internal object ActivityTracker : Application.ActivityLifecycleCallbacks {
         onResumed?.invoke()
     }
 
-    fun openUrl(context: Context, url: String) {
+    /**
+     * [exportedOnly] is for links that didn't come from the API (a notification tap): started from inside the app,
+     * ACTION_VIEW could otherwise reach this app's own activities that aren't exported to other apps.
+     */
+    fun openUrl(context: Context, url: String, exportedOnly: Boolean = false) {
         try {
             val base = current ?: context
             val i = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            if (exportedOnly) {
+                val own = base.packageManager.queryIntentActivities(i, 0).mapNotNull { it.activityInfo }
+                    .filter { it.packageName == base.packageName }
+                if (own.any { !it.exported }) { Log.w { "Didn't open a notification link that leads to a private screen of this app" }; return }
+            }
             if (base !is Activity) i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             base.startActivity(i)
         } catch (e: Exception) { Log.w { "Couldn't open $url: ${e.message}" } }

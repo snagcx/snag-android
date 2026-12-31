@@ -64,6 +64,7 @@ object Snag {
             { deviceId -> DeviceInfo.collect(ctx, deviceId) }, { r -> if (Looper.myLooper() == Looper.getMainLooper()) r.run() else mainHandler.post(r) },
             appVersion = DeviceInfo.appVersionName(ctx), appUpdatedSinceInstall = DeviceInfo.updatedSinceInstall(ctx))
         c.openUrl = { url -> ActivityTracker.openUrl(ctx, url) }
+        c.openNotificationUrl = { url -> ActivityTracker.openUrl(ctx, url, exportedOnly = true) }
         c.showMessenger = { id, startNew -> presentMessenger(null, id, startNew) }
         c.showReferrals = { presentReferrals(null) }
         if (PlayInstallReferrer.available) c.referrals.installReferrer = PlayInstallReferrer(ctx)
@@ -454,8 +455,13 @@ object Snag {
     @JvmStatic
     fun handleNotificationIntent(intent: Intent?): Boolean {
         val raw = intent?.getStringExtra("snag") ?: return false
+        val proof = intent.getStringExtra(SnagNotifications.PROOF_EXTRA)
         intent.removeExtra("snag")
-        return handleNotification(mapOf("snag" to raw))
+        intent.removeExtra(SnagNotifications.PROOF_EXTRA)
+        val n = SnagNotifications.parse(raw) ?: return false
+        // Only a notification this install posted carries a valid proof; any app can send the bare extra.
+        core?.let { it.handleNotification(n, trusted = it.isOwnTap(raw, proof)) }
+        return true
     }
 
     /** Report an opened notification and route it (messenger for replies, deep link, or onNotificationOpened). */

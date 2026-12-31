@@ -16,6 +16,8 @@ import kotlinx.serialization.json.JsonObject
 /** Foreground display of Snag pushes. Taps open the app's launcher activity with the `snag` extra. */
 internal object SnagNotifications {
     const val CHANNEL = "snag_messages"
+    /** Carries [cx.snag.internal.SnagCore.tapProof] for a notification shown here, so its tap can be told from a forged one. */
+    const val PROOF_EXTRA = "snag_proof"
 
     /** The FCM `snag` data value is a JSON-encoded string. */
     fun parse(raw: String): SnagNotification? = try {
@@ -29,7 +31,7 @@ internal object SnagNotifications {
             nm.createNotificationChannel(NotificationChannel(CHANNEL, "Messages", NotificationManager.IMPORTANCE_HIGH))
         }
         val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
-            putExtra("snag", raw); addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra("snag", raw); cx.snag.Snag.core?.tapProof(raw)?.let { putExtra(PROOF_EXTRA, it) }; addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         } ?: return
         val pi = PendingIntent.getActivity(context, (n.deliveryId ?: raw).hashCode(), launch,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)

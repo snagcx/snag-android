@@ -1,3 +1,18 @@
+## Unreleased
+
+**Push**
+* A notification tap reaches the app as a plain intent extra, which another app on the device can also send. Taps
+  the SDK can't prove it posted are now routed with care: a `snag://referrals?code=` link opens the referral sheet
+  instead of claiming the code, links with `intent:`, `file:`, `content:` or `javascript:` schemes are ignored, and
+  a link is never opened into a screen of your app that isn't exported. Notifications the SDK shows itself carry a
+  proof and behave as before.
+
+**Identity**
+* Fixed: `deleteUser()` followed straight away by `logout()` or `identify()` could erase the next user and leave
+  the one who asked in place. It now erases the user who was current when it was called.
+* Fixed: a request that started in the middle of `logout()` or a user switch could pick up the previous user's
+  saved session.
+
 ## 0.2.8 — 2026-12-30
 
 **Consent**

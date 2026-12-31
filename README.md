@@ -267,6 +267,10 @@ Snag.handleNotificationIntent(intent)                   // reply pushes open the
 
 Upload your FCM service account in the dashboard (Settings → Push credentials).
 
+A tap arrives as an intent extra, which other apps on the device can send too. Snag ignores unsafe link schemes and
+never claims an invite code from a tap it can't verify, but treat a link passed to `Snag.onDeepLink` like any other
+deep link: check it before acting on it.
+
 ### Consent
 
 For a consent screen, one switch turns analytics and ads data on or off for the user. The choice is remembered

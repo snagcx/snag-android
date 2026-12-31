@@ -44,9 +44,13 @@ internal class SessionManager(
 
     override suspend fun ready(): String {
         token?.let { return it }
-        val g = generation
-        identity.anonymousId?.let { anon ->
-            identity.token(anon)?.let { t -> synchronized(this) { if (generation == g) token = t }; return t }
+        // The generation and the anonymous id are read together, and the saved token is installed only if both are
+        // still current: retire() changes them under this same lock, so the previous user's saved token can't be
+        // picked up for the next identity.
+        val (g, anon) = synchronized(this) { generation to identity.anonymousId }
+        if (anon != null) identity.token(anon)?.let { t ->
+            val mine = synchronized(this) { (generation == g && identity.anonymousId == anon).also { if (it) token = t } }
+            if (mine) return t
         }
         return open()
     }
