@@ -38,6 +38,12 @@ internal object ActivityTracker : Application.ActivityLifecycleCallbacks {
      * ACTION_VIEW could otherwise reach this app's own activities that aren't exported to other apps.
      */
     fun openUrl(context: Context, url: String, exportedOnly: Boolean = false) {
+        // Whatever the source (a message button, a reward, a notification): no scheme that reads local data, runs
+        // script or carries a whole intent, and nothing without a scheme.
+        if (cx.snag.internal.NotificationLinks.check(url) != cx.snag.internal.NotificationLinks.Kind.OPEN) {
+            Log.w { "Didn't open a link with a scheme Snag doesn't open" }
+            return
+        }
         try {
             val base = current ?: context
             val i = Intent(Intent.ACTION_VIEW, Uri.parse(url))

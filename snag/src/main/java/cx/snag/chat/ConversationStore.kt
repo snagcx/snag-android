@@ -197,20 +197,22 @@ class ConversationStore internal constructor(private val core: SnagCore, convers
             try {
                 val att = synchronized(messages) { pendingAttachments[p.id] }
                 val ids = att?.let {
-                    val up = core.api.upload("sdk/attachments", it.data, it.filename, it.mimeType) as? JsonObject
+                    val up = core.api.upload("sdk/attachments", it.data, it.filename, it.mimeType, generation = g) as? JsonObject
                     listOf(up?.str("id") ?: error("Upload failed"))
                 } ?: emptyList()
                 val body = buildJsonObject {
                     put("body", p.body); put("client_id", p.id); put("attachment_ids", JsonArray(ids.map { JsonPrimitive(it) }))
                 }
-                // The first message creates the conversation; one sent meanwhile waits and joins it.
+                // The first message creates the conversation; one sent meanwhile waits and joins it. Each request
+                // is tied to the user who wrote the message: after a logout or switch it fails instead of posting
+                // their text as the next user.
                 createLock.lock()
                 val existing = _state.value.conversationId
                 if (existing != null) createLock.unlock()
                 val msg = if (existing != null) {
-                    (core.api.request("POST", "sdk/conversations/${existing.pathSegment()}/messages", body) as? JsonObject)?.let(SnagMessage::from)
+                    (core.api.request("POST", "sdk/conversations/${existing.pathSegment()}/messages", body, generation = g) as? JsonObject)?.let(SnagMessage::from)
                 } else try {
-                    val res = core.api.request("POST", "sdk/conversations", body) as? JsonObject
+                    val res = core.api.request("POST", "sdk/conversations", body, generation = g) as? JsonObject
                     val conv = res?.let(SnagConversation::from)
                     if (conv != null && g == generation) _state.update { it.copy(conversationId = conv.id, conversation = conv) }
                     res?.objAt("message")?.let(SnagMessage::from)

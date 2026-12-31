@@ -185,8 +185,11 @@ class HardeningTests {
         val e = env()
         block { e.core.openSession() }
         val store = ConversationStore(e.core, "conv_1")
-        e.core.realtime.inject(SnagRealtimeEvent.MessageCreated(SnagMessage.from(SnagJson.parseToJsonElement(msg("m1", "")) as JsonObject)))
-        eventually { assertEquals(1, store.state.value.items.size) }
+        // Sent until it lands: an event that arrives before the new store has started listening is not kept for it.
+        eventually {
+            e.core.realtime.inject(SnagRealtimeEvent.MessageCreated(SnagMessage.from(SnagJson.parseToJsonElement(msg("m1", "")) as JsonObject)))
+            assertTrue(store.state.value.items.isNotEmpty())
+        }
         Snag.logout()
         eventually { assertTrue(store.state.value.items.isEmpty()); assertNull(store.state.value.conversationId) }
         store.close()
@@ -221,6 +224,34 @@ class HardeningTests {
         shown.last().second(InAppOutcome.Dismissed)
         Thread.sleep(100)
         assertTrue("queued_for_old_user" !in shown.map { it.first })
+    }
+
+    /** Messages on their way to the screen when the user signs out were for the previous user. */
+    @Test fun inAppMessagesForThePreviousUserAreNotQueuedForTheNext() {
+        val e = env()
+        val shown = CopyOnWriteArrayList<String>()
+        e.core.inApp.presenter = InAppPresenter { m, _ -> shown += m.id; true }
+        val g = e.core.session.generation
+        e.core.retireIdentity()
+        e.core.inApp.receive(listOf(inApp("fetched_for_old_user")), g)
+        assertTrue(shown.isEmpty())
+        // Over realtime, a message arrives with the identity of its socket.
+        e.core.realtime.inject(SnagRealtimeEvent.InAppMessage(SnagJson.parseToJsonElement(
+            """{"id":"for_this_user","format":"modal","content":{"title":"Hi"}}""") as JsonObject))
+        eventually { assertEquals(listOf("for_this_user"), shown.toList()) }
+    }
+
+    // --- links -------------------------------------------------------------------------------------------------
+
+    @Test fun onlyWebAndMailLinksOpenFromContent() {
+        val links = cx.snag.internal.NotificationLinks
+        assertTrue(links.isContentLink("https://snag.cx/help"))
+        assertTrue(links.isContentLink(" HTTP://example.com "))
+        assertTrue(links.isContentLink("mailto:help@example.com"))
+        for (u in listOf("tel:18005551234", "sms:123", "market://details?id=x", "myapp://settings", "intent://x#Intent;end",
+            "file:///sdcard/a", "content://media/1", "javascript:alert(1)", "/relative", "", "https://a\nb")) {
+            assertFalse(u, links.isContentLink(u))
+        }
     }
 
     // --- purchases ---------------------------------------------------------------------------------------------

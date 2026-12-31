@@ -26,6 +26,7 @@ class MemoryAdsStore : AdsStore {
     override var lastSentAt: Long = 0
     override var installReferrer: String? = null
     override var referrerAttempts: Int = 0
+    override var installedAt: Long = 0
 }
 
 private const val GAID = "38400000-8cf0-11bd-b23e-10b96e40000d"
@@ -272,6 +273,26 @@ class AdsEngineTests {
         assertEquals(0, referrerReads.get())
     }
 
+    // The readings take seconds (advertising ID, install referrer): an opt-out that lands meanwhile still counts.
+    @Test fun optOutWhileReadingSendsOnlyTheStatus() = runBlocking {
+        val store = MemoryAdsStore()
+        val sent = CopyOnWriteArrayList<JsonObject>()
+        val e = engine(store, { store.trackingAllowed = false; AdvertisingId(GAID, false) }, sent)
+        assertTrue(e.report())
+        assertEquals(setOf("platform", "install_id", "tracking_allowed", "limit_ad_tracking"), sent.single().keys)
+        assertFalse(sent.single()["tracking_allowed"]!!.jsonPrimitive.boolean)
+    }
+
+    @Test fun optInWhileReadingLeavesTheFullBodyToTheNextReport() = runBlocking {
+        val store = MemoryAdsStore().apply { trackingAllowed = false }
+        val sent = CopyOnWriteArrayList<JsonObject>()
+        val e = engine(store, { store.trackingAllowed = true; AdvertisingId(GAID, false) }, sent)
+        assertFalse(e.report()) // read as opted out: a stale "not allowed" isn't sent
+        assertEquals(0, sent.size)
+        assertTrue(e.report())
+        assertEquals(GAID, sent.single().s("gaid"))
+    }
+
     @Test fun slowOrFailingAdvertisingIdIsNull() = runBlocking {
         val sent = CopyOnWriteArrayList<JsonObject>()
         val start = System.currentTimeMillis()
@@ -280,5 +301,50 @@ class AdsEngineTests {
         assertTrue("gave up at the timeout", System.currentTimeMillis() - start < 2_000)
         val failing = engine(MemoryAdsStore(), { throw IllegalStateException("no Play services") }, sent)
         assertNull(failing.inputs().advertisingId)
+    }
+}
+
+class AdsStoreInstallTests {
+    private fun used() = MemoryAdsStore().apply {
+        installId = "inst-old"; installReferrer = "utm_source=old"; referrerAttempts = 1
+        lastBodyHash = "abc"; lastSentAt = 5; trackingAllowed = false
+    }
+
+    @Test fun stateRestoredFromAnotherInstallIsDropped() {
+        val store = used().apply { installedAt = 1_000 }
+        store.bindToInstall(firstInstallTime = 9_000, lastUpdateTime = 9_000)
+        assertNull(store.installId)
+        assertNull(store.installReferrer)
+        assertEquals(0, store.referrerAttempts)
+        assertNull(store.lastBodyHash)
+        assertEquals(0, store.lastSentAt)
+        assertFalse("the opt-out is the user's choice and is kept", store.trackingAllowed)
+        assertEquals(9_000, store.installedAt)
+    }
+
+    @Test fun stateOfThisInstallIsKept() {
+        val store = used().apply { installedAt = 1_000 }
+        store.bindToInstall(firstInstallTime = 1_000, lastUpdateTime = 4_000)
+        assertEquals("inst-old", store.installId)
+        assertEquals("utm_source=old", store.installReferrer)
+    }
+
+    // State written before the install time was recorded.
+    @Test fun olderStateIsKeptAfterAnAppUpdateAndDroppedOnAFreshInstall() {
+        val updated = used()
+        updated.bindToInstall(firstInstallTime = 1_000, lastUpdateTime = 4_000)
+        assertEquals("inst-old", updated.installId)
+        assertEquals(1_000, updated.installedAt)
+        val fresh = used()
+        fresh.bindToInstall(firstInstallTime = 9_000, lastUpdateTime = 9_000)
+        assertNull(fresh.installId)
+        assertEquals(9_000, fresh.installedAt)
+    }
+
+    @Test fun unknownInstallTimeChangesNothing() {
+        val store = used()
+        store.bindToInstall(firstInstallTime = 0, lastUpdateTime = 0)
+        assertEquals("inst-old", store.installId)
+        assertEquals(0, store.installedAt)
     }
 }

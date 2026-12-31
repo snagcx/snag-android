@@ -108,6 +108,11 @@ class ReferralTests {
         assertNull(ReferralLinks.parse("https://myapp.com/invite?snag_ref="))
         assertNull(ReferralLinks.parse("snag://messenger"))
         assertNull(ReferralLinks.parse("not a url"))
+        // A file, content, intent or script URL is never an invite link, whatever its query says.
+        assertNull(ReferralLinks.parse("content://media/external/1?snag_ref=ABCD2345"))
+        assertNull(ReferralLinks.parse("file:///sdcard/invite.html?snag_ref=ABCD2345"))
+        assertNull(ReferralLinks.parse("intent://open?snag_ref=ABCD2345#Intent;scheme=myapp;end"))
+        assertNull(ReferralLinks.parse("javascript://x?snag_ref=ABCD2345"))
         assertTrue(ReferralLinks.isSnagReferralsUrl("snag://referrals"))
         assertTrue(ReferralLinks.isSnagReferralsUrl("SNAG://referrals?code=X"))
         assertFalse(ReferralLinks.isSnagReferralsUrl("snag://referralsfoo"))

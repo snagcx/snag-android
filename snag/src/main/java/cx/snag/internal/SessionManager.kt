@@ -173,7 +173,7 @@ internal class SessionManager(
             traits?.takeIf { it.isNotEmpty() }?.let { put("traits", it) }
         }
         val res = try {
-            api.request("POST", "sdk/identify", body) as? JsonObject ?: throw SnagError.Decoding("Empty identify response")
+            api.request("POST", "sdk/identify", body, generation = g) as? JsonObject ?: throw SnagError.Decoding("Empty identify response")
         } catch (e: SnagError.Api) {
             if (e.status == 401 && e.code == "identity_verification_failed") { forget(); throw e }
             if (e.status in 400..499 && e.status !in setOf(401, 408, 429)) {
@@ -196,7 +196,7 @@ internal class SessionManager(
 
     suspend fun setTraits(traits: SnagTraits, g: Int = generation): SnagUser {
         if (generation != g) throw IdentityChanged()
-        val res = api.request("PATCH", "sdk/user", traits.toJson()) as? JsonObject ?: throw SnagError.Decoding("Empty user")
+        val res = api.request("PATCH", "sdk/user", traits.toJson(), generation = g) as? JsonObject ?: throw SnagError.Decoding("Empty user")
         val changed: Boolean
         val u: SnagUser
         synchronized(this) {

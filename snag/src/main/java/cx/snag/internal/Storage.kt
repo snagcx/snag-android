@@ -172,6 +172,18 @@ internal class Identity(private val kv: KeyValueStore, private val secrets: Secr
         anonymousId = null; deviceId = null; userId = null; userHash = null; pendingIdentify = null
     }
 
+    /**
+     * Push detaches that failed at logout (offline, paused), with the signed-out user's token, kept with the
+     * credentials until they go through.
+     */
+    var pendingPushDetach: List<PendingPushDetach>
+        get() = secrets.get("$ns.push_detach")?.let {
+            try { SnagJson.decodeFromString(ListSerializer(PendingPushDetach.serializer()), it) } catch (_: Exception) { null }
+        } ?: emptyList()
+        set(v) = secrets.put("$ns.push_detach", v.takeIf { it.isNotEmpty() }?.let {
+            SnagJson.encodeToString(ListSerializer(PendingPushDetach.serializer()), it)
+        })
+
     fun retiredHash(anon: String): String? = secrets.get("$ns.retired_hash.$anon")
 
     /** A retired identity is done with (events sent or expired): delete its token and saved hash. */
@@ -196,3 +208,6 @@ internal data class RetiredIdentity(
 
 @Serializable
 internal data class PendingIdentify(@SerialName("user_id") val userId: String, val traits: JsonObject? = null)
+
+@Serializable
+internal data class PendingPushDetach(val token: String, val at: Long)

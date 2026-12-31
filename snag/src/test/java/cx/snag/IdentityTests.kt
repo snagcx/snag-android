@@ -1,5 +1,6 @@
 package cx.snag
 
+import cx.snag.internal.IdentityChanged
 import cx.snag.internal.RetiredIdentity
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -235,5 +236,71 @@ class IdentityTests {
         val again = e.make(SnagOptions(flushAt = 100, flushIntervalSeconds = 3600, autoCapture = false))
         assertEquals(anon, again.queue.snapshot().single().owner)
         again.shutdown()
+    }
+
+    @Test fun deleteUserLeavesNoHashOrTokenOfTheErasedUser() {
+        val e = env()
+        block { e.core.openSession() }
+        block { e.core.identify("usr_a", "hash_a", null) }
+        val anon = e.core.identity.anonymousId!!
+        block { e.core.deleteUser() }
+        assertNull(e.core.identity.retiredHash(anon))
+        assertNull(e.core.identity.token(anon))
+        assertNull(e.core.identity.userHash)
+    }
+
+    /** A request made for one user fails after a logout instead of going out with the next user's token. */
+    @Test fun aRequestMadeForOneUserIsNeverSentAsTheNext() {
+        val e = env()
+        block { e.core.openSession() }
+        val g = e.core.session.generation
+        block { e.core.api.request("PATCH", "sdk/user", generation = g) } // still that user: sent
+        assertEquals(1, e.api.calls("PATCH /v1/sdk/user").size)
+        e.core.session.retire() // logout: the next request would open the new anonymous session
+        var refused = false
+        try { block { e.core.api.request("PATCH", "sdk/user", generation = g) } } catch (_: IdentityChanged) { refused = true }
+        assertTrue(refused)
+        assertEquals(1, e.api.calls("PATCH /v1/sdk/user").size)
+    }
+
+    @Test fun aLateUnreadCountOfThePreviousUserIsDropped() {
+        val e = env()
+        block { e.core.openSession() }
+        val conv = """{"id":"conv_1","subject":"","status":"open","last_message_at":"2026-11-23T10:00:00Z","last_message_preview":"hi","last_message_author":"agent","unread_count":3,"csat_rating":null,"created_at":"2026-11-23T09:00:00Z"}"""
+        e.api.enqueue("GET /v1/sdk/conversations", e.api.json(200, """{"data":[$conv]}""").setBodyDelay(300, TimeUnit.MILLISECONDS))
+        e.core.refreshUnread()
+        eventually { assertEquals(1, e.api.calls("GET /v1/sdk/conversations").size) }
+        e.core.retireIdentity()
+        Thread.sleep(700) // the count lands
+        assertEquals(0, e.core.unread)
+    }
+
+    // --- push detach at logout ---------------------------------------------------------------------------------
+
+    @Test fun aPushDetachThatFailedAtLogoutIsSentBeforeTheNextRegistration() {
+        val e = env()
+        block { e.core.openSession() }
+        e.core.identity.pushToken = "fcm_1"
+        val tokenA = e.core.session.token
+        e.api.all = e.api.error(503, "down") // signed out while offline
+        block { e.core.logout() }
+        assertEquals(listOf(tokenA), e.core.identity.pendingPushDetach.map { it.token })
+        e.api.all = null
+        e.api.requests.clear()
+        block { e.core.openSession() }
+        val push = e.api.requests.filter { it.path == "/v1/sdk/push-token" }
+        assertEquals(listOf("DELETE", "PUT"), push.map { it.method })
+        assertEquals(tokenA, push[0].token) // as the user who signed out
+        assertNotEquals(tokenA, push[1].token)
+        assertTrue(e.core.identity.pendingPushDetach.isEmpty())
+    }
+
+    @Test fun aPushDetachTheServerRefusesIsNotKept() {
+        val e = env()
+        block { e.core.openSession() }
+        e.api.enqueue("DELETE /v1/sdk/push-token", e.api.error(401, "not_authenticated"))
+        block { e.core.logout() }
+        assertEquals(1, e.api.calls("DELETE /v1/sdk/push-token").size)
+        assertTrue(e.core.identity.pendingPushDetach.isEmpty())
     }
 }

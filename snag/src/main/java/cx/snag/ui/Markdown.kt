@@ -65,17 +65,37 @@ internal sealed class MdBlock {
 /** Inline Markdown: **bold**, *italic*, `code`, [links](url). */
 internal fun inlineMarkdown(s: String, linkColor: Color): AnnotatedString = buildAnnotatedString { appendInline(s, linkColor) }
 
+/**
+ * Finds where a `[text](url)` closes, remembering what it found: without that, text with many `[` and no link
+ * (or no closing bracket) is searched again from every `[`, which freezes the screen on a long message.
+ */
+private class LinkScan(private val s: String) {
+    private var mid = 0   // the first "](" at or after the last position asked for; -1 = none left
+    private var close = 0 // the same for ')'
+
+    fun midAfter(i: Int): Int {
+        if (mid != -1 && mid <= i) mid = s.indexOf("](", i + 1)
+        return mid
+    }
+
+    fun closeFrom(i: Int): Int {
+        if (close != -1 && close < i) close = s.indexOf(')', i)
+        return close
+    }
+}
+
 private fun AnnotatedString.Builder.appendInline(s: String, link: Color) {
     var i = 0
+    val links = LinkScan(s)
     while (i < s.length) {
-        val next = inlineAt(s, i, link)
+        val next = inlineAt(s, i, link, links)
         if (next > i) { i = next; continue }
         append(s[i]); i++
     }
 }
 
 /** Renders the span starting at [i] if there is one; returns the index after it, or [i] if plain text. */
-private fun AnnotatedString.Builder.inlineAt(s: String, i: Int, link: Color): Int {
+private fun AnnotatedString.Builder.inlineAt(s: String, i: Int, link: Color, links: LinkScan): Int {
     val c = s[i]
     if ((c == '*' || c == '_') && s.startsWith("$c$c", i)) {
         val end = s.indexOf("$c$c", i + 2)
@@ -99,13 +119,16 @@ private fun AnnotatedString.Builder.inlineAt(s: String, i: Int, link: Color): In
         }
     }
     if (c == '[') {
-        val mid = s.indexOf("](", i + 1)
-        val end = if (mid > 0) s.indexOf(')', mid + 2) else -1
+        val mid = links.midAfter(i)
+        val end = if (mid > 0) links.closeFrom(mid + 2) else -1
         if (mid > i && end > mid) {
             val url = s.substring(mid + 2, end).trim()
-            withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = link, textDecoration = TextDecoration.Underline)))) {
-                appendInline(s.substring(i + 1, mid), link)
-            }
+            // Only web and mail links become tappable; with any other target the words are shown as plain text.
+            if (cx.snag.internal.NotificationLinks.isContentLink(url)) {
+                withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = link, textDecoration = TextDecoration.Underline)))) {
+                    appendInline(s.substring(i + 1, mid), link)
+                }
+            } else appendInline(s.substring(i + 1, mid), link)
             return end + 1
         }
     }

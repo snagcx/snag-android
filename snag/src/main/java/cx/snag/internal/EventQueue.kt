@@ -180,7 +180,7 @@ internal class EventQueue(
             s?.ready()
             // The identity changed while the session opened: these events now belong to a retired owner.
             if (s != null && (s.generation != g || s.identity.anonymousId != current)) return false
-            deliver(batch, null, intArrayOf(SPLIT_BUDGET))
+            deliver(batch, null, intArrayOf(SPLIT_BUDGET), g)
             return true
         }
         val retired = s.identity.retiredIdentities.firstOrNull { it.anonymousId == owner }
@@ -207,7 +207,7 @@ internal class EventQueue(
     }
 
     /** Sends [batch]; on a 400/413/422, splits it until the bad event is alone and drops only that one. */
-    private suspend fun deliver(batch: List<QueuedEvent>, token: String?, budget: IntArray) {
+    private suspend fun deliver(batch: List<QueuedEvent>, token: String?, budget: IntArray, generation: Int? = null) {
         val body = buildJsonObject {
             put("events", JsonArray(batch.map { e ->
                 buildJsonObject {
@@ -218,7 +218,7 @@ internal class EventQueue(
         }
         try {
             lastUpload = clock()
-            if (token != null) api.requestAs(token, "POST", "sdk/events", body) else api.request("POST", "sdk/events", body)
+            if (token != null) api.requestAs(token, "POST", "sdk/events", body) else api.request("POST", "sdk/events", body, generation = generation)
             remove(batch)
         } catch (e: SnagError.Api) {
             if (!isSplittable(e.status)) throw e
@@ -229,8 +229,8 @@ internal class EventQueue(
             }
             budget[0] -= 2
             val mid = batch.size / 2
-            deliver(batch.subList(0, mid), token, budget)
-            deliver(batch.subList(mid, batch.size), token, budget)
+            deliver(batch.subList(0, mid), token, budget, generation)
+            deliver(batch.subList(mid, batch.size), token, budget, generation)
         }
     }
 

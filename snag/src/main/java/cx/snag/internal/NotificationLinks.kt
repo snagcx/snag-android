@@ -19,6 +19,20 @@ internal object NotificationLinks {
         "about", "jar", "view-source", "chrome", "android.resource")
     private val scheme = Regex("^([A-Za-z][A-Za-z0-9+.-]*):")
 
+    /** Schemes a link written into content (a chat message, an article, an attachment) may open. */
+    private val content = setOf("https", "http", "mailto")
+
+    /**
+     * True when a link in text the SDK renders may be opened. The author of a message chooses the words shown for a
+     * link and its target separately, so the target is kept to the web and mail: never another app's deep link, a
+     * call, or a local file.
+     */
+    fun isContentLink(url: String): Boolean {
+        val u = url.trim()
+        if (u.isEmpty() || u.any { it.isISOControl() }) return false
+        return scheme.find(u)?.groupValues?.get(1)?.lowercase() in content
+    }
+
     fun check(url: String): Kind {
         val u = url.trim()
         if (u.isEmpty() || u.any { it.isISOControl() }) return Kind.BLOCKED

@@ -13,8 +13,24 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+
+/** The largest image response that is read. Anything bigger is not an image for a chat bubble or a message card. */
+internal const val MAX_IMAGE_BYTES = 10 * 1024 * 1024
+
+/** All of [input], or null once it turns out to be longer than [max] bytes (whatever its Content-Length said). */
+internal fun readCapped(input: InputStream, max: Int): ByteArray? {
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(16 * 1024)
+    while (true) {
+        val n = input.read(buf)
+        if (n < 0) return out.toByteArray()
+        if (out.size() + n > max) return null
+        out.write(buf, 0, n)
+    }
+}
 
 /** Tiny remote image loader: HttpURLConnection + BitmapFactory, downsampled and cached in memory. */
 internal object SnagImageLoader {
@@ -33,10 +49,12 @@ internal object SnagImageLoader {
                 conn.readTimeout = 20_000
                 val bytes = try {
                     if (conn.responseCode !in 200..299) return@withContext null
-                    conn.inputStream.use { it.readBytes() }
+                    // The URL comes from the server and the body from wherever it points: never read without a limit.
+                    if (conn.contentLengthLong > MAX_IMAGE_BYTES) return@withContext null
+                    conn.inputStream.use { readCapped(it, MAX_IMAGE_BYTES) } ?: return@withContext null
                 } finally { conn.disconnect() }
                 decode(bytes, maxSide)?.also { cache.put(url, it) }
-            } catch (_: Exception) { null }
+            } catch (_: Exception) { null } catch (_: OutOfMemoryError) { null } // no image, never a crashed app
         }
     }
 

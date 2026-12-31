@@ -18,7 +18,14 @@ internal class AdContextReporter(
     private val lock = Mutex()
 
     /** True when [body] was sent and accepted. One at a time, so the same body isn't sent twice concurrently. */
-    suspend fun report(body: JsonObject, deviceId: String?): Boolean = lock.withLock {
+    suspend fun report(body: JsonObject, deviceId: String?): Boolean = report(deviceId) { body }
+
+    /**
+     * As above, with the body made once this report holds the lock, so it's built from what is true when it's sent
+     * (the readings behind it can take seconds). A null body sends nothing.
+     */
+    suspend fun report(deviceId: String?, body: () -> JsonObject?): Boolean = lock.withLock {
+        val body = body() ?: return false
         val key = AdContext.dedupeKey(body, deviceId)
         val at = store.lastSentAt
         val t = now()
@@ -67,7 +74,18 @@ internal class AdsEngine(
 
     suspend fun report(): Boolean {
         if (!analyticsEnabled()) return false // off in Snag.setAnalyticsEnabled: nothing is read or sent
-        val body = AdContext.build(inputs())
-        return reporter.report(body, deviceId())
+        val read = inputs()
+        return reporter.report(deviceId()) {
+            // The switch is read again here: the readings above take seconds, and the user may have opted out meanwhile.
+            val allowed = store.trackingAllowed
+            when {
+                !analyticsEnabled() -> null
+                allowed == read.trackingAllowed -> AdContext.build(read)
+                // Opted out while reading: only the status goes out, never what was read for the full body.
+                !allowed -> AdContext.build(AdInputs(read.installId, false, read.advertisingId))
+                // Opted back in while reading: the report setTrackingAllowed(true) started carries the full body.
+                else -> null
+            }
+        }
     }
 }

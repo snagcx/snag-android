@@ -275,7 +275,7 @@ private fun MessageBubble(m: SnagMessage, showAuthor: Boolean, seen: Boolean, op
 private fun AttachmentView(a: SnagAttachment) {
     val uri = LocalUriHandler.current
     val context = LocalContext.current
-    val open = { if (a.url.isNotEmpty()) runCatching { uri.openUri(a.url) } }
+    val open = { if (cx.snag.internal.NotificationLinks.isContentLink(a.url)) runCatching { uri.openUri(a.url) } }
     if (a.isImage && a.url.isNotEmpty()) {
         RemoteImage(a.url, "Image ${a.filename}",
             Modifier.widthIn(max = 220.dp).heightIn(max = 260.dp).clip(RoundedCornerShape(14.dp)).clickable { open() },

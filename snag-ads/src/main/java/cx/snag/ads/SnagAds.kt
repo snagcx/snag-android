@@ -78,6 +78,10 @@ object SnagAds {
 
     private fun create(context: Context): AdsEngine {
         val store = PrefsAdsStore(context.getSharedPreferences(PrefsAdsStore.NAME, Context.MODE_PRIVATE))
+        try {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            store.bindToInstall(info.firstInstallTime, info.lastUpdateTime)
+        } catch (e: Exception) { AdsLog.d("Couldn't read the install time: ${e.javaClass.simpleName}") }
         return AdsEngine(
             store = store,
             advertisingId = PlayAdvertisingIdReader(context),

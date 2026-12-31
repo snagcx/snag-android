@@ -62,8 +62,13 @@ internal class InAppCoordinator(private val core: SnagCore) {
         }
     }
 
-    fun receive(list: List<SnagInAppMessage>) {
+    /**
+     * [generation] is the identity the messages were fetched or pushed for. It's compared where they're queued (on
+     * the main thread), so a logout or user switch that lands on the way there drops them.
+     */
+    fun receive(list: List<SnagInAppMessage>, generation: Int = core.session.generation) {
         core.main {
+            if (generation != core.session.generation) return@main
             val now = now()
             for (m in list) {
                 if (m.id in seen) continue
@@ -136,7 +141,7 @@ internal class InAppCoordinator(private val core: SnagCore) {
             val res = core.api.request("GET", "sdk/inapp")?.obj()
             // Fetched for a user who has since signed out: not theirs to show.
             if (epoch != userEpoch || g != core.session.generation) return
-            receive(res?.arrAt("data")?.mapNotNull { it.obj()?.let(SnagInAppMessage::parse) } ?: emptyList())
+            receive(res?.arrAt("data")?.mapNotNull { it.obj()?.let(SnagInAppMessage::parse) } ?: emptyList(), g)
         } catch (e: Exception) { Log.w { "Couldn't fetch in-app messages: ${e.message}" } }
     }
 }

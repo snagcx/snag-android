@@ -71,11 +71,16 @@ internal class ApiClient(baseUrl: String, private val appKey: String, private va
 
     fun url(path: String) = "$base/v1/$path"
 
-    /** JSON request. Returns null for 204/empty bodies. */
-    suspend fun request(method: String, path: String, body: JsonElement? = null, auth: Boolean = true): JsonElement? {
+    /**
+     * JSON request. Returns null for 204/empty bodies. With [generation] (the identity the body was made for) it is
+     * only sent as that identity: after a logout or user switch it throws [IdentityChanged] instead of going out
+     * with the next user's token.
+     */
+    suspend fun request(method: String, path: String, body: JsonElement? = null, auth: Boolean = true,
+                        generation: Int? = null): JsonElement? {
         val payload = body?.let { SnagJson.encodeToString(JsonElement.serializer(), it).toRequestBody(JSON) }
             ?: if (method in setOf("POST", "PUT", "PATCH")) "{}".toRequestBody(JSON) else null
-        return send(method, path, payload, auth, retryAuth = true, timeoutSeconds = 30)
+        return send(method, path, payload, auth, retryAuth = true, timeoutSeconds = 30, expect = generation)
     }
 
     /** JSON request sent with [token] (a signed-out identity's events); never re-authenticated. */
@@ -85,23 +90,26 @@ internal class ApiClient(baseUrl: String, private val appKey: String, private va
         return send(method, path, payload, auth = true, retryAuth = false, timeoutSeconds = 30, token = token)
     }
 
-    /** Multipart upload with a single `file` part. */
-    suspend fun upload(path: String, bytes: ByteArray, filename: String, mimeType: String): JsonElement? {
+    /** Multipart upload with a single `file` part. [generation]: as in [request]. */
+    suspend fun upload(path: String, bytes: ByteArray, filename: String, mimeType: String, generation: Int? = null): JsonElement? {
         val part = bytes.toRequestBody(mimeType.toMediaType())
         val body = MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart("file", filename.replace("\"", ""), part).build()
-        return send("POST", path, body, auth = true, retryAuth = true, timeoutSeconds = 120)
+        return send("POST", path, body, auth = true, retryAuth = true, timeoutSeconds = 120, expect = generation)
     }
 
     private suspend fun send(method: String, path: String, body: RequestBody?, auth: Boolean, retryAuth: Boolean,
-                             timeoutSeconds: Long, token: String? = null): JsonElement? {
+                             timeoutSeconds: Long, token: String? = null, expect: Int? = null): JsonElement? {
         if (retired) throw SnagError.NotConfigured()
         if (path.substringBefore('?') != CONFIG_PATH) {
             if (dormant) throw SnagError.Api(503, "sdk_disabled", "Snag is disabled for this app")
             if (clock() < pausedUntil) throw SnagError.Api(pausedStatus, "paused", "Snag requests are paused (Retry-After)")
         }
-        val generation = tokens?.generation ?: 0
+        val generation = expect ?: tokens?.generation ?: 0
         val tok = if (auth) token ?: (tokens ?: throw SnagError.NotConfigured()).ready() else null
+        // Checked after the token is in hand: generations only go up, so an unchanged one means the token is this
+        // identity's. Otherwise the body was made for a user who has since signed out.
+        if (expect != null && token == null && tokens?.generation != expect) throw IdentityChanged()
         val req = Request.Builder().url(url(path)).method(method, body)
             .header("X-Snag-App-Key", appKey).header("X-Snag-SDK", "snag-android/$sdkVersion")
             .header("Accept", "application/json")

@@ -75,7 +75,7 @@ internal class SnagCore(
     val realtime = RealtimeClient(options.apiUrl, appKey, session, api.http, scope)
     val inApp = InAppCoordinator(this)
     /** Google Play purchase reporting; `purchases.source` is set by the Android layer when Play Billing is present. */
-    val purchases = PurchaseReporter(api, kv, identity.ns) { session.user?.id }
+    val purchases = PurchaseReporter(api, kv, identity.ns, { session.user?.id }, { session.generation })
     /** Attribution provider payloads ([cx.snag.Snag.setAttribution]). */
     /** The user's analytics and ads choice (see [setAnalyticsEnabled]). */
     @Volatile var analyticsOn: Boolean = identity.analyticsChoice ?: options.analyticsEnabled
@@ -142,9 +142,15 @@ internal class SnagCore(
             realtime.events.collect { e ->
                 when (e) {
                     is SnagRealtimeEvent.Ready, is SnagRealtimeEvent.ConversationUpdated -> refreshUnread()
-                    is SnagRealtimeEvent.InAppMessage -> SnagInAppMessage.parse(e.raw)?.let { inApp.receive(listOf(it)) }
                     else -> Unit
                 }
+            }
+        }
+        // In-app messages come with the identity their socket was opened for: one still waiting here when the user
+        // signs out is not shown to the next user.
+        scope.launch {
+            realtime.inAppMessages.collect { (generation, raw) ->
+                SnagInAppMessage.parse(raw)?.let { inApp.receive(listOf(it), generation) }
             }
         }
     }
@@ -170,7 +176,13 @@ internal class SnagCore(
         levels.recoverKilled()
         timer = scope.launch {
             val every = maxOf(1, options.flushIntervalSeconds) * 1000
-            while (isActive) { delay(every); refreshConfigIfDue(); queue.flush() }
+            while (isActive) {
+                delay(every); refreshConfigIfDue(); queue.flush()
+                // A push detach that failed at logout: again, then the registration that failed with it.
+                if (!api.dormant && api.pauseRemainingMs() == 0L && identity.pendingPushDetach.isNotEmpty()) {
+                    identity.pushToken?.let { registerPush(it) } ?: retryPushDetach()
+                }
+            }
         }
         scope.launch { refreshConfig() }
         if (foreground) scope.launch { openSession() }
@@ -282,13 +294,17 @@ internal class SnagCore(
     fun refreshUnread() {
         if (unreadInFlight) return
         unreadInFlight = true
+        val g = session.generation
         scope.launch {
-            try { setUnread(listConversations().sumOf { it.unreadCount }) } catch (_: Exception) { } finally { unreadInFlight = false }
+            try {
+                val n = listConversations(g).sumOf { it.unreadCount }
+                if (g == session.generation) setUnread(n) // else it's the count of a user who has since signed out
+            } catch (_: Exception) { } finally { unreadInFlight = false }
         }
     }
 
-    suspend fun listConversations(): List<SnagConversation> =
-        (api.request("GET", "sdk/conversations")?.obj()?.arrAt("data") ?: emptyList()).mapNotNull { it.obj()?.let(SnagConversation::from) }
+    suspend fun listConversations(generation: Int? = null): List<SnagConversation> =
+        (api.request("GET", "sdk/conversations", generation = generation)?.obj()?.arrAt("data") ?: emptyList()).mapNotNull { it.obj()?.let(SnagConversation::from) }
 
     // --- identity (docs/IDENTITY_LIFECYCLE.md) -----------------------------------------------------------------
     /** Identity calls (identify, logout, setTraits, deleteUser) run one at a time, in the order they were made. */
@@ -410,7 +426,10 @@ internal class SnagCore(
                 return@serially Unit
             }
             retireIdentity()
-            anon?.let { a -> identity.retiredIdentities = identity.retiredIdentities.filter { it.anonymousId != a } }
+            anon?.let { a ->
+                identity.retiredIdentities = identity.retiredIdentities.filter { it.anonymousId != a }
+                identity.forgetRetired(a) // again: retiring saved the erased user's hash for their queued events
+            }
             try {
                 lastOpen = System.currentTimeMillis()
                 runCatching { session.open() }
@@ -434,10 +453,36 @@ internal class SnagCore(
     private suspend fun <T> awaitChain(start: (((Result<T>) -> Unit)) -> Unit): T =
         kotlinx.coroutines.suspendCancellableCoroutine { cont -> start { r -> if (cont.isActive) cont.resumeWith(r) } }
 
-    /** Stops push to a signed-out user, with that user's own token. */
+    /**
+     * Stops push to a signed-out user, with that user's own token. One that couldn't be sent (offline, paused) is
+     * kept and tried again ([retryPushDetach]) until it goes through or this device's push token is registered to
+     * the next user, which moves it.
+     */
     private suspend fun detachPush(token: String) {
-        try { api.requestAs(token, "DELETE", "sdk/push-token") }
-        catch (e: Exception) { Log.d { "Couldn't detach push from the previous user (${e.message}); the next registration will" } }
+        if (sendPushDetach(token)) return
+        identity.pendingPushDetach = (identity.pendingPushDetach.filter { it.token != token } +
+            PendingPushDetach(token, System.currentTimeMillis())).takeLast(MAX_PENDING_DETACH)
+    }
+
+    /** True when there is nothing more to do for [token]: detached, or the server will never accept it. */
+    private suspend fun sendPushDetach(token: String): Boolean = try {
+        api.requestAs(token, "DELETE", "sdk/push-token")
+        true
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.d { "Couldn't detach push from the previous user (${e.message}); the next registration will" }
+        // A refused token (expired, user deleted) is final. `sdk_disabled` and `paused` are this SDK's own answers.
+        e is cx.snag.SnagError.Api && e.status in 400..499 && e.status !in setOf(408, 429) && e.code != "paused"
+    }
+
+    /** Detaches that failed at logout, oldest first. Run before each push registration and on the flush timer. */
+    suspend fun retryPushDetach() {
+        val now = System.currentTimeMillis()
+        for (d in identity.pendingPushDetach) {
+            if (now - d.at <= EventQueue.RETIRED_LIMIT_MS && !sendPushDetach(d.token)) continue
+            identity.pendingPushDetach = identity.pendingPushDetach.filter { it.token != d.token }
+        }
     }
 
     // --- purchases --------------------------------------------------------------------------------------------
@@ -607,6 +652,8 @@ internal class SnagCore(
         const val TAP_REPEAT_MS = 5_000L
         const val TAP_KEY = "notification_tap_key"
         const val SERVER_TAP_KEY = "server_tap_key"
+        /** Push detaches kept for a retry (one per signed-out user). */
+        const val MAX_PENDING_DETACH = 5
     }
 
     // --- push -------------------------------------------------------------------------------------------------
@@ -616,8 +663,10 @@ internal class SnagCore(
     }
 
     suspend fun registerPush(token: String) {
+        retryPushDetach() // first, so a late detach can't follow this registration
         try {
             val r = api.request("PUT", "sdk/push-token", buildJsonObject { put("push_token", token); put("provider", "fcm") })
+            identity.pendingPushDetach = emptyList() // the token is this user's now: nothing left to detach
             // The key Snag signs this device's pushes with: lets a tap on a push the system showed be told from a forged one.
             (r as? JsonObject)?.nonEmpty("tap_key")?.let { secretStore.put(SERVER_TAP_KEY, it) }
         } catch (e: Exception) { Log.w { "Couldn't register the push token: ${e.message}" } }

@@ -34,6 +34,9 @@ internal class RealtimeClient(
 ) {
     private val _events = MutableSharedFlow<SnagRealtimeEvent>(extraBufferCapacity = 64)
     val events: SharedFlow<SnagRealtimeEvent> = _events
+    /** In-app messages (also in [events]), each with the identity generation of the socket it arrived on. */
+    private val _inAppMessages = MutableSharedFlow<Pair<Int, JsonObject>>(extraBufferCapacity = 64)
+    val inAppMessages: SharedFlow<Pair<Int, JsonObject>> = _inAppMessages
 
     @Volatile var isConnected = false; private set
     @Volatile private var socket: WebSocket? = null
@@ -115,6 +118,11 @@ internal class RealtimeClient(
     /** Tests: deliver an event as if it came from the socket. */
     internal fun inject(event: SnagRealtimeEvent, connected: Boolean? = null) {
         connected?.let { isConnected = it }
+        emit(event, session.generation)
+    }
+
+    private fun emit(event: SnagRealtimeEvent, generation: Int) {
+        if (event is SnagRealtimeEvent.InAppMessage) _inAppMessages.tryEmit(generation to event.raw)
         _events.tryEmit(event)
     }
 
@@ -149,7 +157,7 @@ internal class RealtimeClient(
                 pinger = scope.launch { while (isActive) { delay(30_000); send("ping") } }
                 _events.tryEmit(SnagRealtimeEvent.Connected)
             }
-            SnagRealtimeEvent.parse(type, data)?.let { _events.tryEmit(it) }
+            SnagRealtimeEvent.parse(type, data)?.let { emit(it, generation) }
         }
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, null); closed.complete(code) }
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { closed.complete(code) }

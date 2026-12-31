@@ -173,4 +173,20 @@ class ChatTests {
         eventually { assertNotNull(store.state.value.error) }
         assertTrue(!store.state.value.isLoading)
     }
+
+    /** A message still on its way out (here: its attachment is uploading) when the user signs out is not posted as the next user. */
+    @Test fun aMessageInFlightAtLogoutIsNotPostedAsTheNextUser() {
+        block { env.core.openSession() }
+        val store = ConversationStore(env.core, null)
+        env.api.enqueue("POST /v1/sdk/attachments", env.api.json(201, """{"id":"att_1","filename":"p.jpg","content_type":"image/jpeg","size":3,"url":"https://x"}""")
+            .setBodyDelay(300, java.util.concurrent.TimeUnit.MILLISECONDS))
+        store.setDraft("for the old user only")
+        store.send(DraftAttachment(byteArrayOf(1, 2, 3), "p.jpg", "image/jpeg"))
+        eventually { assertEquals(1, env.api.calls("POST /v1/sdk/attachments").size) }
+        env.core.retireIdentity()
+        Thread.sleep(800) // the upload finishes
+        assertTrue(env.api.calls("POST /v1/sdk/conversations").isEmpty())
+        assertTrue(store.state.value.items.isEmpty())
+        store.close()
+    }
 }

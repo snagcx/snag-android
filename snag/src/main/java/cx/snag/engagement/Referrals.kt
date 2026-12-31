@@ -269,6 +269,8 @@ internal object ReferralLinks {
             val code = normalize(query["code"] ?: query["snag_ref"] ?: "")
             return if (code.isEmpty()) Link.Sheet else Link.Claim(code)
         }
+        // An invite link is a web link or the app's own deep link: never a file, content, intent or script URL.
+        if (cx.snag.internal.NotificationLinks.check(url) != cx.snag.internal.NotificationLinks.Kind.OPEN) return null
         query["snag_ref"]?.let { normalize(it) }?.takeIf { it.isNotEmpty() }?.let { return Link.Claim(it) }
         if ((scheme == "https" || scheme == "http") && uri.host?.lowercase() in SNAG_HOSTS) {
             val parts = (uri.path ?: "").split('/').filter { it.isNotEmpty() }
@@ -376,7 +378,8 @@ internal class ReferralManager(private val core: SnagCore, private val identity:
         }
         val done = when (reward.kind) {
             "offer_code" -> {
-                val url = reward.redeemUrl ?: reward.code?.let { "https://play.google.com/redeem?code=${URLEncoder.encode(it, "UTF-8")}" }
+                // The redeem page is a web page: anything else in redeem_url is ignored in favour of Play's own.
+                val url = reward.redeemUrl?.takeIf { it.trim().startsWith("https://", ignoreCase = true) } ?: reward.code?.let { "https://play.google.com/redeem?code=${URLEncoder.encode(it, "UTF-8")}" }
                     ?: run { Log.w { "Referral reward ${reward.id} has no code yet" }; return false }
                 onMain { if (activity != null) ActivityTracker.openUrl(activity, url) else core.openUrl(url) }
                 true

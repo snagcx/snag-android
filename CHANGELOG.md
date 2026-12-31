@@ -1,3 +1,29 @@
+## 0.2.12 — 2026-12-31
+
+**Stability**
+* Images in messages are read up to 10 MB; a larger or endless response can no longer exhaust the app's memory.
+* Fixed: a long message with many `[` characters could freeze the screen while it was laid out.
+
+**Links in content**
+* A link written inside a chat message, an article or an in-app message body is tappable only when it is a web or
+  mail address; an attachment opens only when its address is one. Other targets, including your app's own deep
+  links, are shown as plain text. Buttons on in-app messages open links as before.
+* Links opened from buttons and rewards skip `intent:`, `file:`, `content:`, `javascript:` and `data:` addresses,
+  as notification links already did. A reward's redeem link is used only when it is `https`.
+* `snag_ref` is ignored on those same schemes.
+
+**Identity**
+* A request made for one user (events, traits, a purchase report, a chat message or upload) is no longer sent as
+  the next user when a logout or user switch happens while it waits, and a logout can't be undone by an identify
+  that was still on its way. A late unread count or in-app message for the previous user is dropped.
+* `deleteUser()` leaves no saved hash of the erased user.
+* If the push token can't be detached at logout, the SDK tries again later instead of giving up.
+
+**SnagAds**
+* A tracking opt-out is checked again right before a report is sent.
+* State restored from a device backup onto a new install is not reused as that install's identity; the opt-out is
+  kept.
+
 ## 0.2.11 — 2026-12-31
 
 **Push**

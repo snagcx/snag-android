@@ -87,6 +87,8 @@ class AnalyticsConsentTests {
         val e = env()
         e.core.start()
         eventually { assertTrue(e.core.session.token != null) }
+        // The first app_opened has to be sent before the switch: switching off discards what is still waiting.
+        eventually { block { e.core.queue.flush() }; assertTrue("app_opened" in sent(e)) }
         Snag.setAnalyticsEnabled(false)
         Snag.setAnalyticsEnabled(true)
         Snag.track("after_back_on")

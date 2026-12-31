@@ -36,6 +36,8 @@ internal class PurchaseReporter(
     namespace: String,
     /** The current Snag user id (`eu_…`), or null before a session has been applied. */
     private val currentUserId: () -> String?,
+    /** The identity generation, so a report is never sent with the next user's token. Null: not checked. */
+    private val generation: () -> Int? = { null },
 ) {
     @Volatile var source: PurchaseSource? = null
     private val storeKey = "$namespace.reported_purchases"
@@ -80,6 +82,7 @@ internal class PurchaseReporter(
         var ok = true
         for (p in purchases) {
             if (!p.purchased || p.purchaseToken.isEmpty() || p.productId.isEmpty()) continue
+            val g = generation() // read before the user: a logout after this line fails the request instead
             if (currentUserId() != userId) { Log.d { "Purchase sync stopped: the Snag user changed" }; return@withLock false }
             val key = "$userId:${p.purchaseToken}"
             if (!explicit && key in reported()) continue
@@ -92,7 +95,7 @@ internal class PurchaseReporter(
                 if (explicit) put("explicit", true)
             }
             try {
-                api.request("POST", "sdk/purchases", body)
+                api.request("POST", "sdk/purchases", body, generation = g)
                 markReported(key)
                 Log.d { "Reported purchase of ${p.productId} to Snag" }
             } catch (e: CancellationException) {
