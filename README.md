@@ -110,9 +110,15 @@ BillingFlowParams.newBuilder()
     .apply { Snag.appAccountToken?.let { setObfuscatedAccountId(it) } }   // null until a session is open
     .build()
 
-Snag.syncPurchases()                                    // report right away, e.g. after your own purchase completes
+// Report a purchase your app just made, from onPurchasesUpdated (PURCHASED state only):
+Snag.reportPurchase(purchase.purchaseToken, purchase.products.first(), purchase.orderId)
+
+Snag.syncPurchases()                                    // report everything Play has for this user now
+Snag.syncPurchases(restore = true) { result -> }        // your "Restore purchases" button; fails if some couldn't be reported
 Snag.configure(this, "pk_live_…", SnagOptions(observePurchases = false))   // opt out of automatic reporting
 ```
+
+Snag never acknowledges or consumes a purchase your app made: your app does.
 
 ### Product analytics
 

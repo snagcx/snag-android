@@ -125,6 +125,66 @@ class PurchaseTests {
         assertEquals(3, e.posts().size)
     }
 
+    /** One purchase the server can't take yet doesn't stop the ones after it. */
+    @Test fun aPurchaseThatFailsDoesNotHoldBackTheOthers() {
+        val src = FakeSource(sub("tok_later"), sub("tok_ok"))
+        val e = env(src, SnagOptions(flushIntervalSeconds = 3600, observePurchases = false))
+        block { e.core.openSession() }
+        e.api.enqueue("POST /v1/sdk/purchases", e.api.error(503, "unavailable"))
+        block { e.core.syncPurchases() }
+        assertEquals(listOf("tok_later", "tok_ok"), e.posts().map { it.json!!["purchase_token"]!!.jsonPrimitive.content })
+        assertEquals(listOf("eu_1:tok_ok"), e.core.purchases.reported())
+    }
+
+    /** A session the server won't renew is a temporary problem, not a rejected purchase. */
+    @Test fun aPurchaseRefusedForAnExpiredSessionIsTriedAgain() {
+        val e = env(FakeSource(sub("tok_a")), SnagOptions(flushIntervalSeconds = 3600, observePurchases = false))
+        block { e.core.openSession() }
+        e.api.enqueue("POST /v1/sdk/purchases", e.api.error(401, "not_authenticated"), e.api.error(401, "not_authenticated"))
+        block { e.core.syncPurchases() }
+        assertTrue(e.core.purchases.reported().isEmpty())
+        block { e.core.syncPurchases() }
+        assertEquals(listOf("eu_1:tok_a"), e.core.purchases.reported())
+    }
+
+    @Test fun restoreFailsWhenAPurchaseCouldNotBeReported() {
+        val e = env(FakeSource(sub("tok_a")), SnagOptions(flushIntervalSeconds = 3600, observePurchases = false))
+        e.api.enqueue("POST /v1/sdk/purchases", e.api.error(503, "unavailable"))
+        val failed = runCatching { block { e.core.syncPurchases(explicit = true) } } // opens the session itself
+        assertTrue(failed.exceptionOrNull() is SnagError.Network)
+        block { e.core.syncPurchases(explicit = true) } // the server is back
+        assertEquals(listOf("eu_1:tok_a"), e.core.purchases.reported())
+        e.core.purchases.source = PurchaseSource { throw IllegalStateException("Play went away") }
+        assertTrue(runCatching { block { e.core.syncPurchases(explicit = true) } }.isFailure)
+        e.core.purchases.source = null
+        assertEquals("billing_unavailable", (runCatching { block { e.core.syncPurchases(explicit = true) } }.exceptionOrNull() as SnagError.Api).code)
+    }
+
+    /** A purchase the app made itself: sent at once as the current user's, without Play Billing in Snag's hands. */
+    @Test fun reportPurchaseSendsItAsTheCurrentUsers() {
+        val e = env(null, SnagOptions(flushIntervalSeconds = 3600, observePurchases = false))
+        var result: Result<Unit>? = null
+        Snag.reportPurchase("tok_mine", "stillwater.annual", "GPA.1") { result = it }
+        eventually { assertTrue(result!!.isSuccess) }
+        val body = e.posts().single().json!!
+        assertEquals("google_play", body["store"]!!.jsonPrimitive.content)
+        assertEquals("tok_mine", body["purchase_token"]!!.jsonPrimitive.content)
+        assertEquals("stillwater.annual", body["product_id"]!!.jsonPrimitive.content)
+        assertEquals("GPA.1", body["order_id"]!!.jsonPrimitive.content)
+        assertEquals("true", body["explicit"]!!.jsonPrimitive.content)
+        assertEquals(listOf("eu_1:tok_mine"), e.core.purchases.reported())
+        // Not delivered: the caller is told, and nothing is marked as reported.
+        e.api.enqueue("POST /v1/sdk/purchases", e.api.error(503, "unavailable"))
+        result = null
+        Snag.reportPurchase("tok_two", "stillwater.annual") { result = it }
+        eventually { assertTrue(result!!.isFailure) }
+        assertEquals(listOf("eu_1:tok_mine"), e.core.purchases.reported())
+        result = null
+        Snag.reportPurchase(" ", "stillwater.annual") { result = it }
+        eventually { assertEquals("invalid_purchase", (result!!.exceptionOrNull() as SnagError.Api).code) }
+        assertEquals(2, e.posts().size)
+    }
+
     @Test fun networkFailureAndBrokenSourceAreSilent() {
         val e = env(PurchaseSource { throw IllegalStateException("Play went away") })
         block { e.core.openSession() }

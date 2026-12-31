@@ -127,6 +127,9 @@ class ReferralTests {
 
     @Test fun normalizesCodesAndBuildsClaimBody() {
         assertEquals("ABCD2345", ReferralLinks.normalize("  abcd2345\n"))
+        assertEquals("ABCD2345", ReferralLinks.normalize("abcd-2345 ")) // as typed from a message
+        assertEquals("ABCD2345ABCD2345", ReferralLinks.normalize("abcd2345abcd2345xyz")) // 16 at most, like the server
+        assertEquals("", ReferralLinks.normalize("—!?"))
         val body = ReferralManager.claimBody(" abcd2345 ", SnagReferralSource.INSTALL_REFERRER)
         assertEquals("ABCD2345", body["code"]!!.jsonPrimitive.content)
         assertEquals("install_referrer", body["source"]!!.jsonPrimitive.content)
@@ -209,6 +212,12 @@ class ReferralTests {
         // waiting_for_code: nothing.
         assertFalse(block { SnagReferrals.redeem(info.rewards[2]) })
         assertTrue(env.api.calls("POST /v1/sdk/referrals/rewards/rwd_3/redeemed").isEmpty())
+
+        // Already redeemed (or a status this version doesn't know): nothing happens a second time.
+        assertFalse(block { SnagReferrals.redeem(info.rewards[0].copy(status = "redeemed")) })
+        assertFalse(block { SnagReferrals.redeem(info.rewards[3]) })
+        assertEquals(1, opened.size)
+        assertEquals(1, env.api.calls("POST /v1/sdk/referrals/rewards/rwd_1/redeemed").size)
 
         // custom: the app's handler decides.
         val custom = info.rewards[3].copy(status = "ready")

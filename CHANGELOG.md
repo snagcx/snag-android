@@ -56,6 +56,26 @@
 **Feature flags**
 * Listeners aren't called for a fetch that brought the same values when the response had no etag.
 
+**Purchases**
+* New `Snag.reportPurchase(purchaseToken, productId, orderId)`: report a purchase your app just made with Google
+  Play Billing, so it is linked to the current user at once rather than at the next session start. Matches
+  `Snag.report(transaction:)` on iOS.
+* A purchase made through `Snag.redeemOffer`, an offer message or the cancel flow is always reported, as the
+  current user's. It used to wait for the next sync when `observePurchases` was off.
+* One purchase that can't be reported yet no longer stops the ones after it in the same sync, and a purchase
+  refused because the session had expired is tried again instead of being given up on.
+
+**Referrals**
+* `Snag.referrals.redeem` does nothing for a reward that is already redeemed (or not ready): it used to open the
+  link, run the purchase or call `onCustomReward` again.
+* Invite codes are cleaned up as the server does: only letters and digits are kept, 16 at most, so a code typed
+  with a dash or a space is accepted.
+
+**Behavior changes**
+* `Snag.syncPurchases(restore = true)` now fails when the purchases couldn't be read or some couldn't be reported
+  (it used to always succeed), so a "Restore purchases" button can say so. Without Play Billing in the app it
+  fails with `billing_unavailable`. `Snag.syncPurchases()` is unchanged.
+
 ## 0.2.8 — 2026-12-30
 
 **Consent**

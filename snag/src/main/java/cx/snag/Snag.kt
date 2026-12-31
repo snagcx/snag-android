@@ -538,10 +538,33 @@ object Snag {
     @JvmStatic @JvmOverloads
     fun syncPurchases(completion: ((Result<Unit>) -> Unit)? = null) = run(completion) { syncPurchases(explicit = false) }
 
-    /** [syncPurchases] for a restore the user asked for when [restore] is true. */
+    /**
+     * [syncPurchases] for a restore the user asked for when [restore] is true. A restore fails when some purchases
+     * couldn't be reported (they're tried again on the next sync), so the button can say so.
+     */
     @JvmStatic @JvmOverloads
     fun syncPurchases(restore: Boolean, completion: ((Result<Unit>) -> Unit)? = null) =
         run(completion) { syncPurchases(explicit = restore) }
+
+    /**
+     * Reports a purchase your app just made with Google Play Billing, so Snag links it to the current user right
+     * away instead of at the next session start:
+     *
+     * ```
+     * override fun onPurchasesUpdated(result: BillingResult, purchases: List<Purchase>?) {
+     *     purchases?.filter { it.purchaseState == Purchase.PurchaseState.PURCHASED }?.forEach { p ->
+     *         Snag.reportPurchase(p.purchaseToken, p.products.first(), p.orderId)
+     *     }
+     * }
+     * ```
+     *
+     * Report purchases in the `PURCHASED` state only, not pending ones. Snag never acknowledges or consumes a
+     * purchase: your app does. The completion fails if it couldn't be reported yet; the next sync tries again
+     * (unless [SnagOptions.observePurchases] is off).
+     */
+    @JvmStatic @JvmOverloads
+    fun reportPurchase(purchaseToken: String, productId: String, orderId: String? = null, completion: ((Result<Unit>) -> Unit)? = null) =
+        run(completion) { reportPurchase(purchaseToken, productId, orderId) }
 
     /** Buy through your own stack (RevenueCat, …). Return true when the purchase completed. */
     @JvmStatic var purchaseHandler: (suspend (SnagOfferPurchase) -> Boolean)? = null
@@ -568,7 +591,8 @@ object Snag {
             val purchases = PlayBilling.purchase(activity ?: ActivityTracker.current ?: throw SnagError.Api(400, "no_activity", "No activity to show Google Play"), offer, accountId)
             bought = purchases.isNotEmpty()
             val userId = c.session.user?.id
-            if (bought && c.options.observePurchases && userId != null) c.scope.launch { c.purchases.report(userId, purchases) }
+            // The user just bought it here, so it is theirs: reported whether or not automatic syncs are on.
+            if (bought && userId != null) c.scope.launch { c.purchases.report(userId, purchases, explicit = true) }
         }
         if (bought) c.offerRedeemed(offer)
         return bought

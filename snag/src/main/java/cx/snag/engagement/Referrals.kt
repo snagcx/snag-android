@@ -263,7 +263,9 @@ internal object ReferralLinks {
     }
 
     /** Trimmed and uppercased (the server also drops anything that isn't a letter or digit). */
-    fun normalize(code: String): String = code.trim().uppercase()
+    /** Codes are uppercase letters and digits (as on the server: spaces and dashes are dropped, 16 characters at most). */
+    fun normalize(code: String): String =
+        code.trim().uppercase(java.util.Locale.ROOT).filter { it in 'A'..'Z' || it in '0'..'9' }.take(16)
 
     /**
      * The `snag_ref` code in a Play Install Referrer string (URL-encoded query params, e.g.
@@ -353,7 +355,10 @@ internal class ReferralManager(private val core: SnagCore, private val identity:
     }
 
     suspend fun redeem(reward: SnagReferralReward, activity: Activity?): Boolean {
-        if (reward.status == "waiting_for_code") return false
+        if (!reward.isRedeemable) {
+            Log.i { "Referral reward ${reward.id} is ${reward.status}; nothing to redeem" }
+            return false
+        }
         val done = when (reward.kind) {
             "offer_code" -> {
                 val url = reward.redeemUrl ?: reward.code?.let { "https://play.google.com/redeem?code=${URLEncoder.encode(it, "UTF-8")}" }

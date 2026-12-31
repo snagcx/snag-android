@@ -446,7 +446,25 @@ internal class SnagCore(
         if (options.observePurchases && purchases.source != null) scope.launch { purchases.sync() }
     }
 
-    suspend fun syncPurchases(explicit: Boolean = false) = purchases.sync(explicit)
+    /**
+     * An automatic sync only logs what it couldn't do. A restore ([explicit]) is something the user is waiting on:
+     * it opens the session if there isn't one yet, and fails when the purchases couldn't all be reported.
+     */
+    suspend fun syncPurchases(explicit: Boolean = false) {
+        if (!explicit) { purchases.sync(false); return }
+        session.ready()
+        if (purchases.source == null) throw cx.snag.SnagError.Api(501, "billing_unavailable", "Google Play Billing isn't in this app, so there are no purchases to restore from it")
+        if (!purchases.sync(true)) throw cx.snag.SnagError.Network("Some purchases couldn't be reported yet; Snag tries again on the next sync")
+    }
+
+    /** A purchase the app made itself (`Snag.reportPurchase`): reported as the current user's, whoever had it before. */
+    suspend fun reportPurchase(purchaseToken: String, productId: String, orderId: String?) {
+        if (purchaseToken.isBlank() || productId.isBlank()) throw cx.snag.SnagError.Api(400, "invalid_purchase", "reportPurchase needs the purchase token and the product id")
+        session.ready()
+        val userId = session.user?.id ?: throw cx.snag.SnagError.Network("No Snag session yet")
+        val ok = purchases.report(userId, listOf(StorePurchase(purchaseToken, productId, orderId, purchased = true)), explicit = true)
+        if (!ok) throw cx.snag.SnagError.Network("The purchase couldn't be reported yet; Snag tries again on the next sync")
+    }
 
     // --- attribution ------------------------------------------------------------------------------------------
     /** Normalizes [data] now (a snapshot of the caller's map); hashing, storage and the request run in the background. */
