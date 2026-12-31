@@ -36,7 +36,7 @@ class SnagActivity : ComponentActivity() {
         internal fun referrals(): Intent.() -> Unit = { putExtra(ROUTE, "referrals") }
 
         @Volatile private var messengerRef: java.lang.ref.WeakReference<SnagActivity>? = null
-        /** The messenger on screen or under another screen, if there is one: a second one is never stacked on it. */
+        /** The messenger on screen or under another screen, if there is one: there is never a second one. */
         internal val openMessenger: SnagActivity? get() = messengerRef?.get()?.takeUnless { it.isFinishing || it.isDestroyed }
 
         /** Set by Snag.presentCancelFlow; called once with the outcome. */
@@ -63,7 +63,7 @@ class SnagActivity : ComponentActivity() {
     override fun onResume() { super.onResume(); isInFront = true }
     override fun onPause() { isInFront = false; super.onPause() }
 
-    /** Asked for again while already on top (two quick taps, or brought back to the front). */
+    /** Asked for again while already on top (two quick taps). */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val wanted = intent.getStringExtra(ROUTE) ?: "messenger"

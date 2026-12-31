@@ -496,7 +496,10 @@ object Snag {
         val open = SnagActivity.openMessenger
         val base = context ?: ActivityTracker.current
         if (open != null && (open.isInFront || base === open)) { open.show(conversationId, startNewConversation); return }
-        launch(context, SnagActivity.messenger(conversationId, startNewConversation), bringForward = open != null)
+        // Open but under other screens, where Android can't be asked to bring this one forward: it is closed and a
+        // new one opens on top, so there is still only one.
+        open?.let { it.runOnUiThread { it.finish() } }
+        launch(context, SnagActivity.messenger(conversationId, startNewConversation))
     }
 
     @JvmStatic @JvmOverloads
@@ -505,15 +508,11 @@ object Snag {
     @JvmStatic @JvmOverloads
     fun presentArticle(id: String, context: Context? = null) = launch(context, SnagActivity.article(id))
 
-    /**
-     * [single]: asked for twice in a row (a double tap), the screen opens once. [bringForward]: that screen exists
-     * under another one, so it is moved to the front instead of opened again.
-     */
-    private fun launch(context: Context?, route: Intent.() -> Unit, single: Boolean = true, bringForward: Boolean = false) {
+    /** [single]: asked for twice in a row (a double tap), the screen opens once. */
+    private fun launch(context: Context?, route: Intent.() -> Unit, single: Boolean = true) {
         val base = context ?: ActivityTracker.current ?: app ?: return Log.e { "Snag isn't configured" }
         val i = Intent(base, SnagActivity::class.java).apply(route)
         if (single) i.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        if (bringForward) i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
         if (base !is Activity) i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         base.startActivity(i)
     }
