@@ -143,7 +143,7 @@ internal class AttributionReporter(
                     Log.w { "Snag rejected the attribution from $provider (${e.status} ${e.code}): ${e.message}" }
                 } else {
                     Log.i { "Couldn't send the attribution from $provider (${e.status}); will retry on the next session" }
-                    break
+                    continue // the other providers' payloads are still tried
                 }
             } catch (e: Exception) {
                 Log.i { "Couldn't send the attribution from $provider: ${e.message}; will retry on the next session" }

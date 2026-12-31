@@ -53,6 +53,39 @@ class CoreTests {
         eventually { assertEquals(0, e.core.queue.size) }
     }
 
+    /** A timestamp on a whole second has no fraction, and as text it would sort after later ones in that second. */
+    @Test fun eventsAreOrderedByTimeNotByTheirText() {
+        val e = env(SnagOptions(flushAt = 100, flushIntervalSeconds = 3600, autoCapture = false))
+        val none = JsonObject(emptyMap())
+        e.core.queue.add("half_past", none, "2026-12-24T10:00:00.500Z")
+        e.core.queue.add("on_the_second", none, "2026-12-24T10:00:00Z")
+        e.core.queue.add("earlier", none, "2026-12-24T09:59:59.900Z")
+        e.core.queue.add("later", none, "2026-12-24T10:00:01Z")
+        assertEquals(listOf("earlier", "on_the_second", "half_past", "later"), e.core.queue.snapshot().map { it.name })
+    }
+
+    /** Options of zero don't stop events: both are treated as 1. */
+    @Test fun zeroFlushAtAndQueueSizeStillDeliver() {
+        val e = env(SnagOptions(flushAt = 0, maxQueuedEvents = 0, flushIntervalSeconds = 3600, autoCapture = false))
+        block { e.core.openSession() }
+        e.core.track("only", emptyMap())
+        eventually {
+            val names = e.api.calls("POST /v1/sdk/events").flatMap { r -> (r.json!!["events"] as JsonArray).map { (it as JsonObject)["name"]!!.jsonPrimitive.content } }
+            assertEquals(listOf("only"), names)
+        }
+    }
+
+    /** After a second configure(), the instance it replaced sends nothing more. */
+    @Test fun anInstanceThatWasShutDownSendsNothingMore() {
+        val e = env()
+        block { e.core.openSession() }
+        e.core.shutdown()
+        val before = e.api.requests.size
+        val r = runCatching { block { e.core.api.request("GET", "sdk/help") } }
+        assertTrue(r.exceptionOrNull() is SnagError.NotConfigured)
+        assertEquals(before, e.api.requests.size)
+    }
+
     @Test fun invalidAndReservedEventNamesAreDropped() {
         val e = env()
         e.core.track("snag_internal", emptyMap()); e.core.track("bad/name", emptyMap())

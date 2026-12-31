@@ -217,6 +217,33 @@ class ResilienceTests {
         e.core.onBackground()
     }
 
+    /** The socket is closed with 4503 when the kill switch is on: go dormant and stop reconnecting. */
+    @Test fun realtimeClosedAsDisabledGoesDormantAndStopsReconnecting() {
+        val e = env()
+        block { e.core.openSession() }
+        e.api.handler = { r ->
+            if (r.path.startsWith("/v1/realtime")) okhttp3.mockwebserver.MockResponse().withWebSocketUpgrade(object : okhttp3.WebSocketListener() {
+                override fun onOpen(webSocket: okhttp3.WebSocket, response: okhttp3.Response) { webSocket.close(4503, "sdk_disabled") }
+            }) else null
+        }
+        e.core.realtime.start()
+        eventually { assertTrue(e.core.api.dormant) }
+        assertFalse(e.core.sdkConfig.enabled)
+        eventually { assertFalse(e.core.realtime.isRunning) }
+        Thread.sleep(300)
+        assertEquals(1, e.api.requests.count { it.path.startsWith("/v1/realtime") })
+        // It checks the config again within the hour, as after a 503 sdk_disabled.
+        assertTrue(e.core.sdkConfig.nextCheckAt - System.currentTimeMillis() in 1..3_600_000L)
+    }
+
+    @Test fun configCheckIsNeverSoonerThanAMinute() {
+        fun parse(s: String) = SnagJson.parseToJsonElement(s) as JsonObject
+        assertEquals(60_000L, SdkConfig.fromResponse(parse("""{"enabled":true,"check_again_in":5}"""), 0).nextCheckAt)
+        assertEquals(600_000L, SdkConfig.fromResponse(parse("""{"enabled":true,"check_again_in":600}"""), 0).nextCheckAt)
+        assertEquals(21_600_000L, SdkConfig.fromResponse(parse("""{"enabled":true}"""), 0).nextCheckAt)
+        assertEquals(3_600_000L, SdkConfig.fromResponse(parse("""{"enabled":false,"check_again_in":0}"""), 0).nextCheckAt)
+    }
+
     @Test fun failedConfigFetchKeepsCachedValue() {
         val e = env()
         e.api.enqueue("GET /v1/sdk/config", e.api.json(200, config(enabled = false)))

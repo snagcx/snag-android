@@ -1,6 +1,7 @@
 package cx.snag.internal
 
 import cx.snag.SnagError
+import cx.snag.parseInstant
 import cx.snag.SnagJson
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -46,7 +47,7 @@ internal data class QueuedEvent(
 internal class EventQueue(
     private val api: ApiClient,
     private val file: File,
-    private val maxQueued: Int,
+    maxQueued: Int,
     /** Null only in narrow unit tests: then every event is sent with the current token. */
     private val session: SessionManager? = null,
     var clock: () -> Long = System::currentTimeMillis,
@@ -70,6 +71,8 @@ internal class EventQueue(
         fun isPermanent(status: Int) = status in 400..499 && status !in setOf(401, 408, 429) && !isSplittable(status)
     }
 
+    /** At least 1: a cap of zero would drop every event as it was tracked. */
+    private val maxQueued = maxOf(1, maxQueued)
     private val events = mutableListOf<QueuedEvent>()
     @Volatile private var loaded = false
     /** Older versions saved no owner: the identity stored at launch is whose token they were queued under. */
@@ -95,11 +98,22 @@ internal class EventQueue(
             owner: String? = session?.identity?.anonymousId): Int = synchronized(events) {
         ensureLoaded()
         val ev = QueuedEvent(UUID.randomUUID().toString(), name, properties, timestamp, context, owner)
-        val idx = events.indexOfFirst { it.timestamp > timestamp }.let { if (it < 0) events.size else it }
+        // After the last event that isn't later than this one. Compared as times, not text: a timestamp on a whole
+        // second is written without a fraction and would sort after later ones in that second.
+        val at = parseInstant(timestamp)
+        var idx = events.size
+        while (idx > 0 && isLater(events[idx - 1].timestamp, timestamp, at)) idx--
         events.add(idx, ev)
-        while (events.size > maxQueued) events.removeAt(0)
+        var dropped = 0
+        while (events.size > maxQueued) { events.removeAt(0); dropped++ }
+        if (dropped > 0) Log.w { "The event queue is full ($maxQueued): dropped the $dropped oldest event(s)" }
         persist()
         events.size
+    }
+
+    private fun isLater(other: String, timestamp: String, at: java.time.Instant?): Boolean {
+        val o = parseInstant(other)
+        return if (o != null && at != null) o.isAfter(at) else other > timestamp
     }
 
     fun clear() = synchronized(events) { ensureLoaded(); events.clear(); persist() }
@@ -143,7 +157,10 @@ internal class EventQueue(
                         Log.e { "Dropped ${batch.size} events the API rejected (${e.status} ${e.code})" }
                         remove(batch)
                     } else return backoff(e)
-                } catch (e: SnagError) {
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Anything else (SnagError or not) keeps the events and tries again later.
                     return backoff(e)
                 }
             }

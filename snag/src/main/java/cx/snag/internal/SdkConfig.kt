@@ -22,6 +22,7 @@ internal data class SdkConfig(
     companion object {
         const val ENABLED_CHECK_SECONDS = 21_600L
         const val DISABLED_CHECK_SECONDS = 3_600L
+        const val MIN_CHECK_SECONDS = 60L
 
         fun decode(s: String?): SdkConfig? = try {
             s?.let { SnagJson.parseToJsonElement(it).obj() }?.let { o ->
@@ -32,7 +33,9 @@ internal data class SdkConfig(
         /** From a server response; missing fields fall back to the documented defaults. */
         fun fromResponse(o: JsonObject, now: Long): SdkConfig {
             val enabled = o.bool("enabled") ?: true
-            val checkAgain = o.long("check_again_in")?.takeIf { it > 0 } ?: if (enabled) ENABLED_CHECK_SECONDS else DISABLED_CHECK_SECONDS
+            // Never sooner than a minute, whatever the response says.
+            val checkAgain = o.long("check_again_in")?.takeIf { it > 0 }?.coerceAtLeast(MIN_CHECK_SECONDS)
+                ?: if (enabled) ENABLED_CHECK_SECONDS else DISABLED_CHECK_SECONDS
             return SdkConfig(enabled, maxOf(0L, o.long("min_flush_interval_seconds") ?: 0L), now + checkAgain * 1000)
         }
     }

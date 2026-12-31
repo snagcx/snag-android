@@ -32,6 +32,30 @@
 **Messenger**
 * Older messages that finish loading after a user change are no longer added to the next user's thread.
 
+**Events**
+* Events are ordered by their time. An event tracked exactly on a whole second could be queued after later events
+  from that second.
+* `SnagOptions(flushAt = 0)` and `maxQueuedEvents = 0` are treated as 1. A queue size of zero used to drop every
+  event.
+* A warning is logged when the queue is full and the oldest events are dropped.
+* An unexpected error during an upload keeps the events and retries later, like any other failure.
+
+**Kill switch**
+* When the server closes the real-time connection because Snag is paused for the app, the SDK goes quiet and stops
+  reconnecting, as it does for any other request.
+* The config is never checked more often than once a minute, whatever the server asks for.
+* After a second `Snag.configure`, the instance it replaced sends nothing more.
+
+**Ad revenue**
+* `trackAdRevenue` ignores, with a warning, a currency that isn't a 3-letter code, and sends at most 10 decimal
+  places. Both match iOS.
+
+**Attribution**
+* A payload from one provider that Snag can't accept yet no longer holds back another provider's.
+
+**Feature flags**
+* Listeners aren't called for a fetch that brought the same values when the response had no etag.
+
 ## 0.2.8 — 2026-12-30
 
 **Consent**

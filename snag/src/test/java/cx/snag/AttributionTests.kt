@@ -88,6 +88,22 @@ class AttributionTests {
         again.shutdown()
     }
 
+    /** One provider's payload failing doesn't hold back another's. */
+    @Test fun aFailingProviderDoesNotHoldBackTheOthers() {
+        val e = env()
+        e.api.handler = { r ->
+            if (r.method == "POST" && r.path.substringBefore('?') == "/v1/sdk/attribution")
+                if (r.json!!["provider"]!!.jsonPrimitive.content == "adjust") e.api.error(500, "server_error") else accepted()
+            else null
+        }
+        Snag.setAttribution(mapOf("network" to "Facebook Installs"), SnagAttributionProvider.ADJUST)
+        eventually { assertEquals(setOf("adjust"), e.core.attribution.pending().keys) }
+        Snag.setAttribution(mapOf("network" to "meta"), SnagAttributionProvider.CUSTOM)
+        eventually { assertEquals(1, e.core.attribution.sent().size) }
+        assertEquals(setOf("adjust"), e.core.attribution.pending().keys) // still waiting for its retry
+        assertEquals(1, e.posts().count { it.json!!["provider"]!!.jsonPrimitive.content == "custom" })
+    }
+
     @Test fun networkErrorKeepsItPending() {
         val e = env()
         block { e.core.openSession() }

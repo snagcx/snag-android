@@ -126,6 +126,10 @@ internal class SnagCore(
         api.dormant = !sdkConfig.enabled
         queue.minFlushIntervalMs = sdkConfig.minFlushIntervalSeconds * 1000
         realtime.allowed = { !api.dormant }
+        // The socket was closed with "SDK disabled": the same as a 503 sdk_disabled on a request.
+        realtime.onDisabled = {
+            if (sdkConfig.enabled) applyConfig(sdkConfig.copy(enabled = false, nextCheckAt = api.clock() + SdkConfig.DISABLED_CHECK_SECONDS * 1000))
+        }
         // Mid-session 503 sdk_disabled: go dormant now, check the config again after Retry-After.
         api.onDisabled = { secs -> applyConfig(sdkConfig.copy(enabled = false, nextCheckAt = api.clock() + secs * 1000)) }
         session.onApplied = { user, changed, unreadCount ->
@@ -218,6 +222,7 @@ internal class SnagCore(
     }
 
     fun shutdown() {
+        api.retired = true // a request already on its way out can't be followed by another from this instance
         realtime.stop()
         timer?.cancel()
         scope.cancel()
@@ -466,7 +471,7 @@ internal class SnagCore(
         val props = jsonObjectOf(properties)
         val ctx = EventContext(appVersion, sessionId)
         val owner = identity.ensureAnonymousId() // decided now: a logout right after this call doesn't change it
-        scope.launch(queueWriter) { if (queue.add(name, props, ts, ctx, owner) >= options.flushAt) scope.launch { queue.flush() } }
+        scope.launch(queueWriter) { if (queue.add(name, props, ts, ctx, owner) >= maxOf(1, options.flushAt)) scope.launch { queue.flush() } }
     }
 
     /** New analytics session, and `app_opened` when [SnagOptions.autoCapture] is on. */
@@ -560,8 +565,10 @@ internal class SnagCore(
         if (value.signum() <= 0) { Log.w { "Snag.trackAdRevenue: value must be > 0 (got ${value.toPlainString()}); ignored" }; return }
         val cur = currency.trim().uppercase(Locale.ROOT)
         if (cur.isEmpty()) { Log.w { "Snag.trackAdRevenue: currency is blank; ignored" }; return }
+        if (cur.length != 3) { Log.w { "Snag.trackAdRevenue: currency must be a 3-letter code such as USD (got '$cur'); ignored" }; return }
         val p = mutableMapOf<String, Any?>(
-            "value" to value.stripTrailingZeros().toPlainString(),
+            // At most 10 decimal places, as iOS sends: far below anything an ad network reports.
+            "value" to (if (value.scale() > 10) value.setScale(10, java.math.RoundingMode.HALF_EVEN) else value).stripTrailingZeros().toPlainString(),
             "currency" to cur,
             "precision" to precision.wireValue,
             "network" to (network.trim().ifEmpty { "admob" }).take(100),

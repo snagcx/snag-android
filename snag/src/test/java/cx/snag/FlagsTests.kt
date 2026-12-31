@@ -269,6 +269,21 @@ class FlagsTests {
         assertEquals(List(3) { "b" to "on" }, exposures(e, 3))
     }
 
+    /** Without an etag on one side the values themselves are compared, so the same values don't notify. */
+    @Test fun listenerDoesNotFireForTheSameValuesWhenAnEtagIsMissing() {
+        val e = env()
+        fetch(e)
+        var calls = 0
+        handles += Snag.addFlagsListener { calls++ }
+        e.api.enqueue("GET /v1/sdk/flags", e.api.json(200, """{"flags": {$values}, "check_again_in": 0}"""))
+        block { e.core.flags.refresh() }
+        assertEquals(0, calls)
+        assertEquals(0L, e.core.flags.snapshot.checkAgainInSeconds) // zero means "check on every foreground"
+        e.api.enqueue("GET /v1/sdk/flags", e.api.json(200, """{"flags": {"b": {"value": false, "variant": "off"}}}"""))
+        block { e.core.flags.refresh() }
+        assertEquals(1, calls)
+    }
+
     @Test fun identifyingAsAnotherUserClearsValuesBeforeFetching() {
         val e = env()
         fetch(e)

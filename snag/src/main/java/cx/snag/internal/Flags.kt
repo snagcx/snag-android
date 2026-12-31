@@ -57,7 +57,7 @@ internal data class FlagsSnapshot(
                 val entry = v as? JsonObject ?: return@forEach
                 flags[key] = FlagValue(entry["value"] ?: JsonNull, entry.str("variant"))
             }
-            return FlagsSnapshot(flags, o.str("etag"), fetchedAt, checkAgainIn?.takeIf { it > 0 } ?: DEFAULT_CHECK_SECONDS)
+            return FlagsSnapshot(flags, o.str("etag"), fetchedAt, checkAgainIn?.takeIf { it >= 0 } ?: DEFAULT_CHECK_SECONDS)
         }
     }
 }
@@ -172,7 +172,8 @@ internal class FlagStore(
                     }
                 }
                 if (applied != null) {
-                    val differs = if (applied.etag != null || before.etag != null) applied.etag != before.etag else applied.flags != before.flags
+                    // The etag is a hash of the values; compare the values themselves when either side has none.
+                    val differs = if (applied.etag != null && before.etag != null) applied.etag != before.etag else applied.flags != before.flags
                     if (differs) changed(all())
                     return all()
                 }

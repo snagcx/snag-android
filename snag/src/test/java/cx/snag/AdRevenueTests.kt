@@ -79,7 +79,18 @@ class AdRevenueTests {
         Snag.trackAdRevenue(0L, "USD", 3, format = "banner")
         Snag.trackAdRevenue(BigDecimal("-1"), "USD", format = "banner")
         Snag.trackAdRevenue(10L, "  ", 3, format = "banner")
+        Snag.trackAdRevenue(10L, "US", 3, format = "banner") // not a 3-letter code
+        Snag.trackAdRevenue(10L, "DOLLARS", 3, format = "banner")
         Snag.track("marker")
         assertEquals(listOf("marker"), flushed(e, 1).map { it.name() })
+    }
+
+    @Test fun valueIsRoundedToTenDecimalPlaces() {
+        val e = env()
+        e.core.start()
+        Snag.trackAdRevenue(BigDecimal("0.123456789012345"), "usd", format = "banner")
+        Snag.trackAdRevenue(BigDecimal("0.000123"), "usd", format = "banner")
+        val values = flushed(e, 2).map { it.props()["value"]!!.jsonPrimitive.content }
+        assertEquals(listOf("0.123456789", "0.000123"), values)
     }
 }

@@ -45,8 +45,13 @@ internal class RealtimeClient(
     val isRunning: Boolean get() = loop?.isActive == true
     /** False while the SDK is dormant (kill switch): no connecting or reconnecting. */
     var allowed: () -> Boolean = { true }
+    /** The server closed the socket because the SDK is disabled for this app (close code 4503). */
+    var onDisabled: () -> Unit = {}
 
     companion object {
+        /** The server's kill switch is on: stop reconnecting until the config says otherwise. */
+        const val CLOSE_SDK_DISABLED = 4503
+
         fun socketUrl(base: String, appKey: String, token: String): String {
             val b = base.trimEnd('/')
             val ws = when {
@@ -77,6 +82,12 @@ internal class RealtimeClient(
                     } ?: break
                     val code = closed.await()
                     if (socket === ws) socket = null
+                    if (code == CLOSE_SDK_DISABLED) {
+                        // Kill switch: stop here. The config check switches realtime back on.
+                        setDisconnected()
+                        onDisabled()
+                        break
+                    }
                     // 4401 = bad credentials (Channels rejects before accept, which OkHttp sees as a 403 handshake).
                     if (code == 4401 || code == 403) try { session.reauthenticate(g, token) } catch (_: IdentityChanged) { break }
                 } catch (e: kotlinx.coroutines.CancellationException) {

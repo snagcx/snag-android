@@ -78,8 +78,11 @@ class ChatTests {
         block { env.core.openSession() }
         val store = ConversationStore(env.core, "conv_1")
         store.setVisible(true)
-        env.core.realtime.inject(SnagRealtimeEvent.Typing("conv_1", true, "Ana"))
-        eventually { assertEquals("Ana", store.state.value.agentTyping) }
+        // The store starts listening on a background thread: repeat until it has (an event before that is missed).
+        eventually {
+            env.core.realtime.inject(SnagRealtimeEvent.Typing("conv_1", true, "Ana"))
+            assertEquals("Ana", store.state.value.agentTyping)
+        }
         env.core.realtime.inject(SnagRealtimeEvent.Typing("conv_other", true, "Bo"))
         env.core.realtime.inject(SnagRealtimeEvent.MessageCreated(SnagMessage.from(SnagJson.parseToJsonElement(msgJson("msg_9", "Hi!", author = "agent")) as JsonObject)))
         eventually {

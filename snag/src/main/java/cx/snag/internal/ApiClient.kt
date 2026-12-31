@@ -40,6 +40,8 @@ internal class ApiClient(baseUrl: String, private val appKey: String, private va
 
     /** Kill switch: while true every request except [CONFIG_PATH] fails locally with 503 `sdk_disabled`. */
     @Volatile var dormant = false
+    /** Set when the SDK instance that owns this client is shut down (a second `configure`): nothing more is sent. */
+    @Volatile var retired = false
     /** Retry-After pause: until this time every request except [CONFIG_PATH] fails locally with `paused`. */
     @Volatile var pausedUntil = 0L; private set
     @Volatile private var pausedStatus = 503
@@ -93,6 +95,7 @@ internal class ApiClient(baseUrl: String, private val appKey: String, private va
 
     private suspend fun send(method: String, path: String, body: RequestBody?, auth: Boolean, retryAuth: Boolean,
                              timeoutSeconds: Long, token: String? = null): JsonElement? {
+        if (retired) throw SnagError.NotConfigured()
         if (path.substringBefore('?') != CONFIG_PATH) {
             if (dormant) throw SnagError.Api(503, "sdk_disabled", "Snag is disabled for this app")
             if (clock() < pausedUntil) throw SnagError.Api(pausedStatus, "paused", "Snag requests are paused (Retry-After)")
