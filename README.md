@@ -264,7 +264,7 @@ Declare advertising ID use in Play Console's data safety form when you add it.
 class Messaging : FirebaseMessagingService() {
     override fun onNewToken(token: String) = Snag.setPushToken(token)
     override fun onMessageReceived(m: RemoteMessage) {
-        if (!Snag.handleRemoteMessage(this, m.data, m.notification?.title, m.notification?.body)) { /* yours */ }
+        if (!Snag.handleRemoteMessage(this, m.data, m.notification?.title, m.notification?.body, m.notification?.imageUrl?.toString())) { /* yours */ }
     }
 }
 // In your launcher activity's onCreate and onNewIntent:
