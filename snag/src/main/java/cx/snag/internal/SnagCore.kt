@@ -488,7 +488,12 @@ internal class SnagCore(
     // --- purchases --------------------------------------------------------------------------------------------
     /** Background purchase sync after a session start / identify (when [SnagOptions.observePurchases] is on). */
     fun observePurchases() {
-        if (options.observePurchases && purchases.source != null) scope.launch { purchases.sync() }
+        if (purchases.source == null) return
+        scope.launch {
+            // An offer purchase Snag started and Play completed later is finished whatever the option says.
+            try { purchases.finishUnfinished() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { Log.w { "Couldn't finish a purchase: ${e.message}" } }
+            if (options.observePurchases) purchases.sync()
+        }
     }
 
     /**

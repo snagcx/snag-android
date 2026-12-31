@@ -609,10 +609,13 @@ object Snag {
             if (bought) c.observePurchases()
         } else {
             val purchases = PlayBilling.purchase(activity ?: ActivityTracker.current ?: throw SnagError.Api(400, "no_activity", "No activity to show Google Play"), offer, accountId)
-            bought = purchases.isNotEmpty()
             val userId = c.session.user?.id
+            val outcome = purchases
+            bought = outcome.bought.isNotEmpty()
+            // A pending payment, or an acknowledgement that didn't go through: finished when a later session opens.
+            if (outcome.unfinished.isNotEmpty()) c.purchases.noteUnfinished(userId ?: "", outcome.unfinished)
             // The user just bought it here, so it is theirs: reported whether or not automatic syncs are on.
-            if (bought && userId != null) c.scope.launch { c.purchases.report(userId, purchases, explicit = true) }
+            if (bought && userId != null) c.scope.launch { c.purchases.report(userId, outcome.bought, explicit = true) }
         }
         if (bought) c.offerRedeemed(offer)
         return bought

@@ -21,6 +21,13 @@ class PurchaseTests {
         val items = CopyOnWriteArrayList(initial.toList())
         val queries = AtomicInteger()
         override suspend fun purchases(): List<StorePurchase> { queries.incrementAndGet(); return items.toList() }
+        val acknowledged = CopyOnWriteArrayList<String>()
+        @Volatile var acknowledges = true
+        override suspend fun acknowledge(purchaseToken: String): Boolean {
+            acknowledged += purchaseToken
+            if (acknowledges) items.replaceAll { if (it.purchaseToken == purchaseToken) it.copy(acknowledged = true) else it }
+            return acknowledges
+        }
     }
 
     private fun sub(token: String, product: String = "stillwater.annual", order: String? = "GPA.1234-5678-9012-34567", purchased: Boolean = true) =
@@ -223,5 +230,76 @@ class PurchaseTests {
         // An explicit id wins.
         assertTrue(block { Snag.redeem(null, offer, "acct_custom") })
         assertEquals("acct_custom", handed.last().obfuscatedAccountId)
+    }
+
+    private val quiet = SnagOptions(flushIntervalSeconds = 3600, observePurchases = false)
+
+    /** An offer paid for later (cash, a slow card): once Play completes it, Snag reports and acknowledges it. */
+    @Test fun aPendingOfferPurchaseIsFinishedOnceGooglePlayCompletesIt() {
+        val src = FakeSource(sub("tok_p", purchased = false).copy(acknowledged = false), sub("tok_app").copy(acknowledged = false))
+        val e = env(src, quiet)
+        block { e.core.openSession() }
+        Thread.sleep(200)
+        assertEquals(0, src.queries.get()) // nothing to finish: Play isn't even asked
+        e.core.purchases.noteUnfinished("eu_1", listOf("tok_p"))
+        block { e.core.purchases.finishUnfinished() }
+        assertEquals(1, src.queries.get())
+        assertTrue(e.posts().isEmpty()) // still pending
+        assertTrue(src.acknowledged.isEmpty())
+        assertEquals(1, e.core.purchases.unfinished().size)
+
+        src.items.replaceAll { if (it.purchaseToken == "tok_p") it.copy(purchased = true) else it }
+        e.core.observePurchases() // what a session opening does, with observePurchases off
+        eventually { assertEquals(listOf("tok_p"), src.acknowledged.toList()) }
+        val body = e.posts().single().json!!
+        assertEquals("tok_p", body["purchase_token"]!!.jsonPrimitive.content)
+        assertEquals("true", body["explicit"]!!.jsonPrimitive.content)
+        eventually { assertTrue(e.core.purchases.unfinished().isEmpty()) }
+        // The app's own unacknowledged purchase is never touched, and there is nothing left to ask Play about.
+        val asked = src.queries.get()
+        block { e.core.purchases.finishUnfinished() }
+        assertEquals(asked, src.queries.get())
+        assertEquals(listOf("tok_p"), src.acknowledged.toList())
+    }
+
+    @Test fun anAcknowledgementThatFailsIsTriedAgain() {
+        val src = FakeSource(sub("tok_a").copy(acknowledged = false))
+        src.acknowledges = false
+        val e = env(src, quiet)
+        block { e.core.openSession() }
+        e.core.purchases.noteUnfinished("eu_1", listOf("tok_a"))
+        block { e.core.purchases.finishUnfinished() }
+        assertEquals(1, src.acknowledged.size)
+        assertEquals(1, e.core.purchases.unfinished().size)
+        src.acknowledges = true
+        block { e.core.purchases.finishUnfinished() }
+        assertEquals(2, src.acknowledged.size)
+        assertTrue(e.core.purchases.unfinished().isEmpty())
+    }
+
+    /** Bought by a user who has since signed out: acknowledged (they paid), but not reported as the next user's. */
+    @Test fun aPurchaseFinishedUnderAnotherUserIsNotReportedAsTheirs() {
+        val src = FakeSource(sub("tok_p").copy(acknowledged = false))
+        val e = env(src, quiet)
+        block { e.core.openSession() }
+        e.core.purchases.noteUnfinished("eu_someone_else", listOf("tok_p"))
+        block { e.core.purchases.finishUnfinished() }
+        assertTrue(e.posts().isEmpty())
+        assertEquals(listOf("tok_p"), src.acknowledged.toList())
+    }
+
+    @Test fun unfinishedPurchasesAreForgottenAfterAMonthAndCapped() {
+        val src = FakeSource()
+        val e = env(src, quiet)
+        val r = e.core.purchases
+        r.noteUnfinished("eu_1", listOf("tok_old"), now = 1_000)
+        r.noteUnfinished("eu_1", listOf("tok_new", "", "bad|token"), now = 40L * 24 * 3600_000)
+        assertEquals(2, r.unfinished().size)
+        block { r.finishUnfinished(now = 40L * 24 * 3600_000 + 5) }
+        assertEquals(listOf("tok_new"), r.unfinished().map { it.substringAfterLast('|') })
+        r.noteUnfinished("eu_1", (1..40).map { "tok_$it" })
+        assertEquals(PurchaseReporter.MAX_UNFINISHED, r.unfinished().size)
+        r.noteUnfinished("eu_1", listOf("tok_40")) // the same token again: once
+        assertEquals(1, r.unfinished().count { it.endsWith("|tok_40") })
     }
 }

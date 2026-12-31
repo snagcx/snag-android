@@ -18,11 +18,16 @@ internal data class StorePurchase(
     val orderId: String?,
     /** Purchase.PurchaseState.PURCHASED (pending and unspecified purchases aren't reported). */
     val purchased: Boolean,
+    /** Play's acknowledged flag. A purchase not acknowledged within three days is refunded by Google. */
+    val acknowledged: Boolean = true,
 )
 
 /** Reads the purchases the store currently knows about (Play Billing on device, a fake in tests). */
 internal fun interface PurchaseSource {
     suspend fun purchases(): List<StorePurchase>
+
+    /** Acknowledge a purchase with the store. True when the store accepted it. */
+    suspend fun acknowledge(purchaseToken: String): Boolean = false
 }
 
 /**
@@ -43,8 +48,13 @@ internal class PurchaseReporter(
     private val storeKey = "$namespace.reported_purchases"
     private val lock = Mutex()
 
+    private val unfinishedKey = "$namespace.unfinished_offer_purchases"
+
     companion object {
         const val MAX_KEYS = 200
+        const val MAX_UNFINISHED = 20
+        /** Long after Google would have refunded or cancelled it. */
+        const val UNFINISHED_MAX_AGE_MS = 30L * 24 * 3600_000
         private const val QUERY_TIMEOUT_MS = 60_000L
         private val keysSerializer = ListSerializer(String.serializer())
 
@@ -116,6 +126,65 @@ internal class PurchaseReporter(
             }
         }
         ok
+    }
+
+    // --- offer purchases Snag started that aren't finished yet ---------------------------------------------------
+    //
+    // A purchase paid for later (cash, a slow card) comes back from Google Play as pending, and one whose
+    // acknowledgement failed is still unacknowledged. Snag started these, so Snag finishes them: once Play says
+    // PURCHASED it is reported for the user who bought it and acknowledged. Entries are "time|user|token".
+
+    internal fun unfinished(): List<String> = kv.get(unfinishedKey)?.let {
+        try { SnagJson.decodeFromString(keysSerializer, it) } catch (_: Exception) { null }
+    } ?: emptyList()
+
+    private fun saveUnfinished(list: List<String>) {
+        if (list.isEmpty()) kv.put(unfinishedKey, null) else kv.put(unfinishedKey, SnagJson.encodeToString(keysSerializer, list.takeLast(MAX_UNFINISHED)))
+    }
+
+    /** Remember purchases of an offer that Snag started for [userId] and that still need finishing. */
+    @Synchronized fun noteUnfinished(userId: String, tokens: List<String>, now: Long = System.currentTimeMillis()) {
+        val clean = tokens.filter { it.isNotEmpty() && '|' !in it }
+        if (clean.isEmpty() || '|' in userId) return
+        val kept = unfinished().filter { e -> clean.none { e.endsWith("|$it") } }
+        saveUnfinished(kept + clean.map { "$now|$userId|$it" })
+    }
+
+    @Synchronized private fun forgetUnfinished(token: String) = saveUnfinished(unfinished().filterNot { it.endsWith("|$token") })
+
+    /**
+     * Report and acknowledge the purchases noted with [noteUnfinished] that Google Play has since completed. Does
+     * nothing (and doesn't ask Play) when there are none. Only purchases Snag started are ever acknowledged.
+     */
+    suspend fun finishUnfinished(now: Long = System.currentTimeMillis()) {
+        val all = unfinished()
+        if (all.isEmpty()) return
+        val src = source ?: return
+        val fresh = all.filter { e -> (e.substringBefore('|').toLongOrNull() ?: 0L).let { it <= now && now - it < UNFINISHED_MAX_AGE_MS } }
+        if (fresh.size != all.size) synchronized(this) { saveUnfinished(unfinished().filter { it in fresh }) }
+        if (fresh.isEmpty()) return
+        val list = try {
+            withTimeout(QUERY_TIMEOUT_MS) { src.purchases() }
+        } catch (e: CancellationException) {
+            if (e is kotlinx.coroutines.TimeoutCancellationException) return
+            throw e
+        } catch (e: Throwable) {
+            Log.w { "Couldn't read Google Play purchases: ${e.javaClass.simpleName}: ${e.message}" }
+            return
+        }
+        for (entry in fresh) {
+            val parts = entry.split('|')
+            if (parts.size != 3) { forgetUnfinished(entry.substringAfterLast('|')); continue }
+            val (_, userId, token) = parts
+            // Still pending, or not in what Play returned this time: looked at again on the next session.
+            val p = list.firstOrNull { it.purchaseToken == token && it.purchased } ?: continue
+            // Reported for the user who bought it; when someone else is signed in now, that waits for the buyer.
+            if (currentUserId() == userId) report(userId, listOf(p), explicit = true)
+            val done = p.acknowledged || try { src.acknowledge(token) } catch (e: CancellationException) { throw e } catch (e: Throwable) {
+                Log.w { "Couldn't acknowledge the purchase of ${p.productId}: ${e.javaClass.simpleName}" }; false
+            }
+            if (done) { forgetUnfinished(token); Log.d { "Finished the purchase of ${p.productId}" } }
+        }
     }
 
     internal fun reported(): List<String> = kv.get(storeKey)?.let {

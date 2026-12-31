@@ -23,8 +23,14 @@ import kotlin.coroutines.resume
 internal object PlayBilling {
     val available: Boolean = try { Class.forName("com.android.billingclient.api.BillingClient"); true } catch (_: Throwable) { false }
 
-    /** Buys [offer]. Returns the purchases in PURCHASED state (empty when the user cancelled or it's pending). */
-    suspend fun purchase(activity: Activity, offer: SnagOffer, obfuscatedAccountId: String?): List<StorePurchase> {
+    /**
+     * What came back from the purchase sheet. [bought]: in PURCHASED state. [unfinished]: tokens that still need
+     * work later, because the payment is pending or the acknowledgement didn't go through.
+     */
+    class Outcome(val bought: List<StorePurchase>, val unfinished: List<String>)
+
+    /** Buys [offer]. Nothing bought when the user cancelled or the payment is pending. */
+    suspend fun purchase(activity: Activity, offer: SnagOffer, obfuscatedAccountId: String?): Outcome {
         if (!available) throw SnagError.Api(501, "billing_unavailable",
             "Add com.android.billingclient:billing-ktx to your app, or set Snag.purchaseHandler (e.g. to buy through RevenueCat).")
         val result = CompletableDeferred<Pair<BillingResult, List<Purchase>?>>()
@@ -51,18 +57,29 @@ internal object PlayBilling {
             return when (r.responseCode) {
                 BillingClient.BillingResponseCode.OK -> {
                     val bought = purchases.orEmpty().filter { it.purchaseState == Purchase.PurchaseState.PURCHASED }
+                    val unfinished = purchases.orEmpty().filter { it.purchaseState == Purchase.PurchaseState.PENDING }
+                        .map { it.purchaseToken }.toMutableList()
                     bought.filter { !it.isAcknowledged }.forEach { p ->
-                        suspendCancellableCoroutine { c ->
-                            client.acknowledgePurchase(AcknowledgePurchaseParams.newBuilder().setPurchaseToken(p.purchaseToken).build()) { c.resume(Unit) }
-                        }
+                        // Not acknowledged within three days, Google refunds it: a failure here is tried again later.
+                        if (!acknowledge(client, p.purchaseToken)) unfinished += p.purchaseToken
                     }
-                    bought.map { it.toStorePurchase() }
+                    Outcome(bought.map { it.toStorePurchase() }, unfinished)
                 }
-                BillingClient.BillingResponseCode.USER_CANCELED -> emptyList()
+                BillingClient.BillingResponseCode.USER_CANCELED -> Outcome(emptyList(), emptyList())
                 else -> throw unavailable(r)
             }
         } finally {
             client.endConnection()
+        }
+    }
+
+    internal suspend fun acknowledge(client: BillingClient, purchaseToken: String): Boolean = suspendCancellableCoroutine { c ->
+        client.acknowledgePurchase(AcknowledgePurchaseParams.newBuilder().setPurchaseToken(purchaseToken).build()) { r ->
+            if (!c.isActive) return@acknowledgePurchase
+            if (r.responseCode != BillingClient.BillingResponseCode.OK) {
+                cx.snag.internal.Log.w { "Google Play didn't acknowledge the purchase (${r.responseCode}: ${r.debugMessage}); it's tried again" }
+            }
+            c.resume(r.responseCode == BillingClient.BillingResponseCode.OK)
         }
     }
 
@@ -132,7 +149,7 @@ internal object PlayBilling {
 
 internal fun Purchase.toStorePurchase() = StorePurchase(
     purchaseToken = purchaseToken, productId = products.firstOrNull() ?: "", orderId = orderId,
-    purchased = purchaseState == Purchase.PurchaseState.PURCHASED,
+    purchased = purchaseState == Purchase.PurchaseState.PURCHASED, acknowledged = isAcknowledged,
 )
 
 /** Current Play purchases (subscriptions and one-time products). Only constructed when Play Billing is on the classpath. */
@@ -146,6 +163,17 @@ internal class PlayPurchaseSource(context: Context) : PurchaseSource {
         try {
             PlayBilling.connect(client)
             return listOf(BillingClient.ProductType.SUBS, BillingClient.ProductType.INAPP).flatMap { query(client, it) }
+        } finally {
+            client.endConnection()
+        }
+    }
+
+    override suspend fun acknowledge(purchaseToken: String): Boolean {
+        val client = BillingClient.newBuilder(context).setListener { _, _ -> }
+            .enablePendingPurchases(PendingPurchasesParams.newBuilder().enableOneTimeProducts().build()).build()
+        try {
+            PlayBilling.connect(client)
+            return PlayBilling.acknowledge(client, purchaseToken)
         } finally {
             client.endConnection()
         }

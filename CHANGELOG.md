@@ -10,6 +10,13 @@
   shown on the next screen. It used to be reported as shown and dismissed without anyone seeing it.
 * A custom `InAppPresenter` that throws no longer stops the messages behind it.
 
+**Offers**
+* An offer paid for later (cash, a slow card) comes back from Google Play as pending. Snag now remembers it and, when
+  a later session opens and Play has completed it, reports it for the user who bought it and acknowledges it. Before,
+  nothing acknowledged it and Google refunded it after three days unless your own billing code did.
+* An acknowledgement that fails right after a purchase is tried again the same way.
+* Only purchases Snag started through an offer are acknowledged. Your app's own purchases are left to your app.
+
 **Notifications**
 * `Snag.handleRemoteMessage` shows the push's picture (`imageUrl`, https only) as a big-picture notification.
 * A reply to the conversation that is on screen is no longer also shown as a notification; the thread is refreshed.
