@@ -1,0 +1,219 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "cx.snag",
+    "module": "snag-android",
+    "version": "0.2.12",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "8.11.1"
+    }
+  },
+  "variants": [
+    {
+      "name": "releaseVariantReleaseApiPublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-api"
+      },
+      "dependencies": [
+        {
+          "group": "org.jetbrains.kotlinx",
+          "module": "kotlinx-coroutines-android",
+          "version": {
+            "requires": "1.9.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlinx",
+          "module": "kotlinx-serialization-json",
+          "version": {
+            "requires": "1.7.3"
+          }
+        },
+        {
+          "group": "androidx.compose",
+          "module": "compose-bom",
+          "version": {
+            "requires": "2024.12.01"
+          },
+          "attributes": {
+            "org.gradle.category": "platform"
+          }
+        },
+        {
+          "group": "androidx.compose.ui",
+          "module": "ui"
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.0.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "snag-android-0.2.12.aar",
+          "url": "snag-android-0.2.12.aar",
+          "size": 1386736,
+          "sha512": "074d93931925945b37f698d33812dae203f08ad7c97b83a0355f697d50624607f5b9013f6b458b48f071f670c08afaf1cb506ed8ddda5e3e613fa3f9bda6b40f",
+          "sha256": "490b260220bb50d481dc528104f55f8d6fa6994a9b26bb51e8c22ca6e3965435",
+          "sha1": "778ffc37cd608ea29e000c74cfde831980c62b54",
+          "md5": "84101ab4b91c8c97a68ef20472a24c31"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseRuntimePublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-runtime"
+      },
+      "dependencies": [
+        {
+          "group": "com.squareup.okhttp3",
+          "module": "okhttp",
+          "version": {
+            "requires": "4.12.0"
+          }
+        },
+        {
+          "group": "androidx.core",
+          "module": "core-ktx",
+          "version": {
+            "requires": "1.15.0"
+          }
+        },
+        {
+          "group": "androidx.lifecycle",
+          "module": "lifecycle-process",
+          "version": {
+            "requires": "2.8.7"
+          }
+        },
+        {
+          "group": "androidx.activity",
+          "module": "activity-compose",
+          "version": {
+            "requires": "1.9.3"
+          }
+        },
+        {
+          "group": "androidx.compose.material3",
+          "module": "material3"
+        },
+        {
+          "group": "androidx.compose.material",
+          "module": "material-icons-extended"
+        },
+        {
+          "group": "androidx.compose.ui",
+          "module": "ui-tooling-preview"
+        },
+        {
+          "group": "com.google.android.play",
+          "module": "review-ktx",
+          "version": {
+            "requires": "2.0.2"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlinx",
+          "module": "kotlinx-coroutines-android",
+          "version": {
+            "requires": "1.9.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlinx",
+          "module": "kotlinx-serialization-json",
+          "version": {
+            "requires": "1.7.3"
+          }
+        },
+        {
+          "group": "androidx.compose",
+          "module": "compose-bom",
+          "version": {
+            "requires": "2024.12.01"
+          },
+          "attributes": {
+            "org.gradle.category": "platform"
+          }
+        },
+        {
+          "group": "androidx.compose.ui",
+          "module": "ui"
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.0.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "snag-android-0.2.12.aar",
+          "url": "snag-android-0.2.12.aar",
+          "size": 1386736,
+          "sha512": "074d93931925945b37f698d33812dae203f08ad7c97b83a0355f697d50624607f5b9013f6b458b48f071f670c08afaf1cb506ed8ddda5e3e613fa3f9bda6b40f",
+          "sha256": "490b260220bb50d481dc528104f55f8d6fa6994a9b26bb51e8c22ca6e3965435",
+          "sha1": "778ffc37cd608ea29e000c74cfde831980c62b54",
+          "md5": "84101ab4b91c8c97a68ef20472a24c31"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseSourcePublication",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "snag-android-0.2.12-sources.jar",
+          "url": "snag-android-0.2.12-sources.jar",
+          "size": 126390,
+          "sha512": "6e67dc675d7fc0077d8d368bba94d9f12af0a8b2d75d638fb2b6a7779e4d7aae383fe7af53a3cc50539aaab2c35132ec633666061c115e4536dc865ab19a59a3",
+          "sha256": "5052460ef28a310dfe8bf8371134196a4ea867c1fdf8cde10e7dce320e437411",
+          "sha1": "326990092226d33bcf19f8e448c7907c5d9ad37c",
+          "md5": "cc811acb116be37e1b8143baac98b6b6"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseJavaDocPublication",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "javadoc",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "snag-android-0.2.12-javadoc.jar",
+          "url": "snag-android-0.2.12-javadoc.jar",
+          "size": 691440,
+          "sha512": "d1f0e9739d05739cefbcb63fde08e20d3a2efcd7e42e3a8634efa38cd01954c235a41df1bfacfb8561ba128a9fcefb0f9b3c99978122ef4391efe3af035cd5d1",
+          "sha256": "ae6981f813b2f7dec5883cd762691f4cab18ba4f7262aa2bc3825e26257fb817",
+          "sha1": "58de88ce3894dd13f6d79590a90763be81b2e475",
+          "md5": "7b7ff850fe8df27b2aeb751684aaa141"
+        }
+      ]
+    }
+  ]
+}
