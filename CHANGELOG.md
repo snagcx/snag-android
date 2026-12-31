@@ -1,4 +1,4 @@
-## Unreleased
+## 0.2.13 — 2026-12-31
 
 **Messenger**
 * One messenger at a time. `Snag.presentMessenger` called while the messenger is open (a reply notification tapped,
