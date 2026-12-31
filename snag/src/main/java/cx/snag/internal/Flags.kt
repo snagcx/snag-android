@@ -20,7 +20,10 @@ import java.math.BigDecimal
 /** One flag as served to this user (`GET /v1/sdk/flags`). */
 internal data class FlagValue(val value: JsonElement, val variant: String?)
 
-/** The last flags response, as cached on device. [user] is the app user id it was fetched for (null = anonymous). */
+/**
+ * The last flags response, as cached on device. [user] is who it was fetched for: the app user id, or the anonymous id
+ * of a user who wasn't signed in (null in caches written by older versions, which recorded only signed-in users).
+ */
 internal data class FlagsSnapshot(
     val flags: Map<String, FlagValue> = emptyMap(),
     val etag: String? = null,
@@ -69,6 +72,8 @@ internal class FlagStore(
     ns: String,
     /** The signed-in app user id (null = anonymous); the cache belongs to one user. */
     private val currentUser: () -> String?,
+    /** This device's anonymous id (null right after a logout, until the next session or event). */
+    private val anonymousId: () -> String?,
     /** False while the kill switch is on: no fetches. */
     private val enabled: () -> Boolean,
     /** The current analytics session id (exposures are recorded once per key per session). */
@@ -82,6 +87,8 @@ internal class FlagStore(
     @Volatile var snapshot: FlagsSnapshot = load(); private set
     /** Bumped when the user changes, so a fetch started for the old user doesn't land afterwards. */
     @Volatile private var generation = 0
+    /** Above zero between [beginUserChange] and [endUserChange]: nothing is fetched or applied meanwhile. */
+    private var changingUser = 0
     private val fetchLock = Mutex()
     private val exposed = HashSet<String>()
     private var exposedSession: String? = null
@@ -89,7 +96,18 @@ internal class FlagStore(
     private fun load(): FlagsSnapshot {
         val s = FlagsSnapshot.decode(kv.get(storeKey)) ?: return FlagsSnapshot()
         // Fetched for someone else (signed out or switched while the app was closed): never show their values.
-        return if (s.user == currentUser()) s else FlagsSnapshot().also { kv.put(storeKey, null) }
+        return if (ownsCache(s.user)) s else FlagsSnapshot().also { kv.put(storeKey, null) }
+    }
+
+    /**
+     * The cache belongs to the current user: saved for them, or for this device's anonymous profile, which merged
+     * into them at the first identify (the refetch then saves it under the user id). A logout or user switch replaces
+     * the anonymous id, so another user's cache never matches.
+     */
+    private fun ownsCache(owner: String?): Boolean {
+        val user = currentUser()
+        if (owner == null) return user == null // written by an older version, for an anonymous user
+        return owner == user || owner == anonymousId()
     }
 
     // --- reads --------------------------------------------------------------------------------------------------
@@ -131,41 +149,70 @@ internal class FlagStore(
         try { refresh(onlyIfDue) } catch (e: Exception) { Log.d { "Couldn't fetch Snag flags: ${e.message}" } }
     }
 
-    /** GET sdk/flags and apply the response. Throws on failure (cache unchanged). Returns the values after it. */
+    /**
+     * GET sdk/flags and apply the response. Throws on failure (cache unchanged). Returns the values after it. In the
+     * middle of a user change nothing is fetched: the change's own refresh follows.
+     */
     suspend fun refresh(onlyIfDue: Boolean = false): Map<String, Any?> {
         if (!enabled()) throw SnagError.Api(503, "sdk_disabled", "Snag is disabled for this app")
         fetchLock.withLock {
-            val before = snapshot
-            // Another trigger fetched while this one waited.
-            if (onlyIfDue && api.clock() < before.fetchedAt + before.checkAgainInSeconds * 1000) return all()
-            val gen = generation
-            val user = currentUser()
-            val o = api.request("GET", PATH)?.obj() ?: throw SnagError.Decoding("Empty flags response")
-            val next = FlagsSnapshot.fromJson(o, api.clock()).copy(user = user)
-            synchronized(this) {
-                if (gen != generation) return all() // the user changed mid-flight: drop the old user's values
-                snapshot = next
-                kv.put(storeKey, next.encode())
+            // The user can change while a request is out: that response was the old user's, so fetch again for the
+            // new one (a few times at most; an app can't switch users faster than that for long).
+            repeat(STALE_RETRIES + 1) {
+                val before = snapshot
+                // Another trigger fetched while this one waited.
+                if (onlyIfDue && api.clock() < before.fetchedAt + before.checkAgainInSeconds * 1000) return all()
+                val gen = synchronized(this) { if (changingUser > 0) null else generation } ?: return all()
+                val o = api.request("GET", PATH)?.obj() ?: throw SnagError.Decoding("Empty flags response")
+                val applied = synchronized(this) {
+                    if (gen != generation || changingUser > 0) null
+                    else FlagsSnapshot.fromJson(o, api.clock()).copy(user = currentUser() ?: anonymousId()).also {
+                        snapshot = it
+                        kv.put(storeKey, it.encode())
+                    }
+                }
+                if (applied != null) {
+                    val differs = if (applied.etag != null || before.etag != null) applied.etag != before.etag else applied.flags != before.flags
+                    if (differs) changed(all())
+                    return all()
+                }
             }
-            val differs = if (next.etag != null || before.etag != null) next.etag != before.etag else next.flags != before.flags
-            if (differs) changed(all())
         }
         return all()
     }
 
-    /** The user changed (identify as someone else, logout, delete): forget the old user's values before fetching. */
-    fun clearForUserChange() {
+    /**
+     * The user is changing (identify as someone else, logout, delete): forget the old user's values, in memory and on
+     * disk, right away. Until the matching [endUserChange], reads return defaults and no fetch is applied, so one
+     * user's values never reach another.
+     */
+    fun beginUserChange() {
         synchronized(this) {
             generation += 1
+            changingUser += 1
             snapshot = FlagsSnapshot()
             kv.put(storeKey, null)
         }
         synchronized(exposed) { exposed.clear(); exposedSession = null }
     }
 
+    /** The new user's session is in place (or the change failed): the next [refresh] fetches their values. */
+    fun endUserChange() = synchronized(this) {
+        generation += 1
+        changingUser = maxOf(0, changingUser - 1)
+    }
+
+    /**
+     * The anonymous user is being identified: the cached values stay (the anonymous profile merges into the user),
+     * but a fetch already on its way is discarded, so an anonymous response can't land after identify.
+     */
+    fun invalidateFetches() = synchronized(this) { generation += 1 }
+
     companion object {
         const val PATH = "sdk/flags"
         const val EXPOSURE_EVENT = "snag_flag_exposed"
+        /** How many times one refresh fetches again after its response turned out to be a previous user's. */
+        const val STALE_RETRIES = 2
 
         // --- type matching (FEATURE_FLAGS.md "Type match") ------------------------------------------------------
 

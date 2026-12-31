@@ -129,6 +129,39 @@ class ChatTests {
         assertEquals("5", env.api.calls("POST /v1/sdk/conversations/conv_1/csat").single().json!!["rating"]!!.jsonPrimitive.content)
     }
 
+    /** A page of older messages that arrives after a logout belonged to the previous user. */
+    @Test fun olderMessagesThatArriveAfterAUserChangeAreDropped() {
+        block { env.core.openSession() }
+        val page = """{"data":[${msgJson("msg_5", "five")}],"has_more":true}"""
+        env.api.enqueue("GET /v1/sdk/conversations/conv_1/messages", env.api.json(200, page))
+        val store = ConversationStore(env.core, "conv_1")
+        store.load()
+        eventually { assertEquals(1, store.state.value.items.size) }
+        val older = """{"data":[${msgJson("msg_1", "one", at = "2026-11-22T10:00:00.000000Z")}],"has_more":false}"""
+        env.api.enqueue("GET /v1/sdk/conversations/conv_1/messages", env.api.json(200, older).setBodyDelay(300, java.util.concurrent.TimeUnit.MILLISECONDS))
+        store.loadOlder()
+        eventually { assertEquals(2, env.api.calls("GET /v1/sdk/conversations/conv_1/messages").size) }
+        env.core.retireIdentity()
+        eventually { assertTrue(store.state.value.isNew) }
+        Thread.sleep(600) // the page lands
+        assertTrue(store.state.value.items.isEmpty())
+        assertNull(store.state.value.error)
+        store.close()
+    }
+
+    @Test fun realtimeFramesWithoutTheirIdsAreIgnored() {
+        fun parse(type: String, data: String) = SnagRealtimeEvent.parse(type, SnagJson.parseToJsonElement(data) as JsonObject)
+        assertNull(parse("message.created", """{"body":"hi"}"""))
+        assertNull(parse("message.created", """{"id":"msg_1","body":"hi"}"""))
+        assertNull(parse("conversation.updated", """{"subject":"x"}"""))
+        assertNull(parse("conversation.read", """{"at":"2026-11-23T10:00:00Z"}"""))
+        assertNull(parse("typing", """{"typing":true,"conversation_id":""}"""))
+        assertNotNull(parse("message.created", msgJson("msg_1", "hi")))
+        assertNotNull(parse("conversation.updated", convJson()))
+        assertEquals(SnagRealtimeEvent.Typing("conv_1", true, "Ana"), parse("typing", """{"conversation_id":"conv_1","typing":true,"author":{"name":"Ana"}}"""))
+        assertEquals(SnagRealtimeEvent.Ready, parse("ready", "{}"))
+    }
+
     @Test fun missingConversationSetsErrorInsteadOfThrowing() {
         block { env.core.openSession() }
         env.api.always("GET /v1/sdk/conversations/conv_gone", env.api.error(404, "not_found"))

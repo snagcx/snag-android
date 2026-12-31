@@ -88,6 +88,30 @@ class EngagementTests {
         assertFalse(imageShowsCloseButton(listOf(btn("Not now", dismiss))))
     }
 
+    /** A message for the user who just signed out comes off the screen, and nothing more is reported for it. */
+    @Test fun theMessageOnScreenIsTakenDownWhenTheUserChanges() {
+        val dismissed = CopyOnWriteArrayList<String>()
+        env.core.inApp.presenter = object : InAppPresenter {
+            override fun present(message: SnagInAppMessage, finish: (InAppOutcome) -> Unit): Boolean { shown += message to finish; return true }
+            override fun dismiss(message: SnagInAppMessage) { dismissed += message.id }
+        }
+        block { env.core.openSession() }
+        env.core.inApp.receive(listOf(
+            parse("""{"id":"a","format":"modal","content":{"title":"A"}}"""),
+            parse("""{"id":"b","format":"modal","content":{"title":"B"}}"""),
+        ))
+        eventually { assertEquals(1, shown.size) }
+        eventually { assertEquals(1, env.api.calls("POST /v1/sdk/inapp/a/events").size) } // shown
+        env.core.retireIdentity()
+        assertEquals(listOf("a"), dismissed)
+        assertNull(env.core.inApp.current)
+        shown[0].second(InAppOutcome.Clicked(0)) // a late tap on the way out
+        Thread.sleep(300)
+        assertEquals(1, env.api.calls("POST /v1/sdk/inapp/a/events").size)
+        assertEquals(1, shown.size) // "b" was the previous user's too
+        assertTrue(env.api.calls("POST /v1/sdk/inapp/b/events").isEmpty())
+    }
+
     @Test fun imageMessageIsPrefetchedOnArrivalAndReportsLikeModal() {
         val prefetched = CopyOnWriteArrayList<String>()
         env.core.inApp.presenter = object : InAppPresenter {

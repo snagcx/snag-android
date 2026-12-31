@@ -72,7 +72,7 @@ internal class RealtimeClient(
                     val ws = synchronized(this@RealtimeClient) {
                         if (!isActive) null else Any().let { conn ->
                             connection = conn
-                            http.newWebSocket(req, Listener(closed, conn)).also { socket = it }
+                            http.newWebSocket(req, Listener(closed, conn, g)).also { socket = it }
                         }
                     } ?: break
                     val code = closed.await()
@@ -118,10 +118,16 @@ internal class RealtimeClient(
         if (isConnected) { isConnected = false; _events.tryEmit(SnagRealtimeEvent.Disconnected) }
     }
 
-    private inner class Listener(private val closed: kotlinx.coroutines.CompletableDeferred<Int>, private val conn: Any) : WebSocketListener() {
+    private inner class Listener(
+        private val closed: kotlinx.coroutines.CompletableDeferred<Int>,
+        private val conn: Any,
+        /** The identity this socket was opened for. */
+        private val generation: Int,
+    ) : WebSocketListener() {
         override fun onMessage(webSocket: WebSocket, text: String) {
             // A socket that was stopped (logout, user switch) delivers nothing more: it belonged to the previous user.
-            if (conn !== connection) return
+            // The identity is checked too: it changes before stop() is called.
+            if (conn !== connection || session.generation != generation) return
             val o = try { SnagJson.parseToJsonElement(text) as? JsonObject } catch (_: Exception) { null } ?: return
             val type = o.str("type") ?: return
             val data = o.objAt("data") ?: JsonObject(emptyMap())

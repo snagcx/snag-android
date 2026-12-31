@@ -37,6 +37,7 @@ internal class SessionManager(
     var onOpened: ((deviceId: String?) -> Unit)? = null
 
     private val lock = Mutex()
+    private companion object { const val READY_RETRIES = 2 }
     private class Opening(val generation: Int, val result: CompletableDeferred<String>)
     @Volatile private var inFlight: Opening? = null
 
@@ -51,6 +52,11 @@ internal class SessionManager(
         if (anon != null) identity.token(anon)?.let { t ->
             val mine = synchronized(this) { (generation == g && identity.anonymousId == anon).also { if (it) token = t } }
             if (mine) return t
+        }
+        // A logout or user switch can land while the session is opening: that response was for the previous
+        // identity, so open again for the current one instead of failing the caller.
+        repeat(READY_RETRIES) {
+            try { return open() } catch (_: IdentityChanged) { }
         }
         return open()
     }

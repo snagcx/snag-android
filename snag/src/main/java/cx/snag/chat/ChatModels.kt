@@ -123,12 +123,14 @@ sealed class SnagRealtimeEvent {
     data class InAppMessage(val raw: JsonObject) : SnagRealtimeEvent()
 
     companion object {
+        /** Null for unknown types, and for frames without the ids they are about (nothing could act on them). */
         internal fun parse(type: String, d: JsonObject): SnagRealtimeEvent? = when (type) {
             "ready" -> Ready
-            "message.created" -> MessageCreated(SnagMessage.from(d))
-            "conversation.updated" -> ConversationUpdated(SnagConversation.from(d))
-            "conversation.read" -> ConversationRead(d.strOrEmpty("conversation_id"), d.instant("at"))
-            "typing" -> Typing(d.strOrEmpty("conversation_id"), d.bool("typing") ?: false, d.objAt("author")?.nonEmpty("name"))
+            "message.created" ->
+                if (d.nonEmpty("id") != null && d.nonEmpty("conversation_id") != null) MessageCreated(SnagMessage.from(d)) else null
+            "conversation.updated" -> if (d.nonEmpty("id") != null) ConversationUpdated(SnagConversation.from(d)) else null
+            "conversation.read" -> d.nonEmpty("conversation_id")?.let { ConversationRead(it, d.instant("at")) }
+            "typing" -> d.nonEmpty("conversation_id")?.let { Typing(it, d.bool("typing") ?: false, d.objAt("author")?.nonEmpty("name")) }
             "inapp.message" -> InAppMessage(d)
             else -> null
         }

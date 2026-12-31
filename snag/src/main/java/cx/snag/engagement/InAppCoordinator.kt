@@ -25,6 +25,12 @@ fun interface InAppPresenter {
 
     /** Called when [message] arrives (before it is shown), e.g. to start loading its image. */
     fun prefetch(message: SnagInAppMessage) {}
+
+    /**
+     * Take [message] off the screen without an outcome: the user it was for signed out or was switched. Called on
+     * the main thread. Whatever `finish` is called with afterwards is ignored.
+     */
+    fun dismiss(message: SnagInAppMessage) {}
 }
 
 /** Shows one in-app message at a time, in arrival order, and reports what happened. */
@@ -40,13 +46,20 @@ internal class InAppCoordinator(private val core: SnagCore) {
     /** Injectable clock for expiry checks. */
     var now: () -> Instant = { Instant.now() }
 
-    /** Logout or user switch: drop the previous user's queued messages and ignore outcomes still to come. */
+    /**
+     * Logout or user switch: drop the previous user's queued messages, take the one on screen down and ignore
+     * outcomes still to come.
+     */
     fun userChanged() = core.main {
         userEpoch += 1
         presentation += 1
         queue.clear()
         seen.clear()
+        val onScreen = current
         current = null
+        if (onScreen != null) {
+            try { presenter?.dismiss(onScreen) } catch (e: Exception) { Log.w { "Couldn't dismiss in-app ${onScreen.id}: ${e.message}" } }
+        }
     }
 
     fun receive(list: List<SnagInAppMessage>) {

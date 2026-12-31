@@ -14,6 +14,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.Closeable
+import java.util.concurrent.TimeUnit
 
 /** Feature flags and remote config (backend docs/FEATURE_FLAGS.md, "SDK public API"). */
 class FlagsTests {
@@ -150,11 +151,73 @@ class FlagsTests {
         val e = env()
         fetch(e)
         e.core.shutdown()
-        e.core.identity.userId = "someone_else" // signed in as another user since the fetch
+        e.core.identity.retire() // signed out, then in as another user, since the fetch
+        e.core.identity.userId = "someone_else"
         val again = e.make()
         assertFalse(Snag.flag("b"))
         assertTrue(Snag.flags().isEmpty())
         again.shutdown()
+    }
+
+    /** The anonymous profile merges into the user at the first identify, so its values are still theirs. */
+    @Test fun anonymousCacheIsKeptAfterIdentifyAcrossARelaunch() {
+        val e = env()
+        fetch(e)
+        e.api.always("GET /v1/sdk/flags", e.api.error(500, "server_error")) // the refetch after identify fails
+        block { e.core.identify("u1", null, null) }
+        eventually { assertEquals(2, flagCalls(e)) }
+        e.core.shutdown()
+        val again = e.make(SnagOptions(flushAt = 100, flushIntervalSeconds = 3600, autoCapture = false))
+        assertTrue(Snag.flag("b"))
+        assertEquals("e1", again.flags.snapshot.etag)
+        again.shutdown()
+    }
+
+    @Test fun cacheWrittenByAnOlderVersionForAnAnonymousUserIsLoaded() {
+        val e = env()
+        e.core.shutdown()
+        e.kv.put("${e.core.identity.ns}.flags", """{"flags": {"b": {"value": true, "variant": "on"}}, "etag": "old", "fetched_at": 1, "check_again_in": 300}""")
+        val again = e.make()
+        assertTrue(Snag.flag("b"))
+        again.shutdown()
+        e.core.identity.userId = "u1" // an older version saved signed-in users by id: no owner means it wasn't theirs
+        val signedIn = e.make()
+        assertFalse(Snag.flag("b"))
+        signedIn.shutdown()
+    }
+
+    /** A response that comes back after the user changed was the previous user's: fetch again instead of applying it. */
+    @Test fun aResponseForThePreviousUserIsDroppedAndFetchedAgain() {
+        val e = env()
+        block { e.core.openSession() }
+        eventually { assertEquals(1, flagCalls(e)) }
+        var calls = 0
+        handles += Snag.addFlagsListener { calls++ }
+        e.api.enqueue("GET /v1/sdk/flags", flagsResponse(e, "e_old").setBodyDelay(400, TimeUnit.MILLISECONDS))
+        e.api.always("GET /v1/sdk/flags", flagsResponse(e, "e_new", """"b": {"value": false, "variant": "off"}"""))
+        var result: Map<String, Any?>? = null
+        val t = Thread { result = block { e.core.flags.refresh() } }.also { it.start() }
+        eventually { assertEquals(2, flagCalls(e)) }
+        e.core.flags.invalidateFetches() // what identify() does while that request is out
+        t.join(4000)
+        assertEquals("e_new", e.core.flags.snapshot.etag)
+        assertEquals(false, result!!["b"])
+        assertEquals(3, flagCalls(e))
+        assertEquals(1, calls) // the listeners never saw the dropped response
+    }
+
+    /** Between logout() and the new user's session, nothing is fetched or applied. */
+    @Test fun nothingIsFetchedInTheMiddleOfAUserChange() {
+        val e = env()
+        fetch(e)
+        e.api.enqueue("POST /v1/sdk/session", e.api.session().setBodyDelay(400, TimeUnit.MILLISECONDS))
+        e.api.always("GET /v1/sdk/flags", flagsResponse(e, "e2", """"b": {"value": false, "variant": "off"}"""))
+        Snag.logout() // returns at once; the anonymous session is still opening
+        assertTrue(block { e.core.flags.refresh() }.isEmpty())
+        assertEquals(1, flagCalls(e))
+        assertFalse(Snag.flag("b"))
+        eventually { assertEquals("e2", e.core.flags.snapshot.etag) } // logout's own fetch, once the session is in place
+        assertEquals(2, flagCalls(e))
     }
 
     @Test fun exposureOncePerKeyPerSessionOnlyWhenTheCachedValueIsUsed() {

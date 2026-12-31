@@ -120,12 +120,14 @@ class ConversationStore internal constructor(private val core: SnagCore, convers
         val id = _state.value.conversationId ?: return
         if (!_state.value.hasMore) return
         val oldest = synchronized(messages) { messages.values.minWithOrNull(compareBy({ it.createdAt }, { it.id })) } ?: return
+        val g = generation
         core.scope.launch {
             try {
                 val m = core.api.request("GET", "sdk/conversations/${id.pathSegment()}/messages?limit=50&before=${oldest.id.queryValue()}") as? JsonObject
+                if (g != generation) return@launch // the user changed: this page was the previous user's
                 merge(m?.arrAt("data")?.mapNotNull { it.obj()?.let(SnagMessage::from) } ?: emptyList())
                 _state.update { it.copy(hasMore = m?.bool("has_more") ?: false) }
-            } catch (e: Exception) { _state.update { it.copy(error = e.message) } }
+            } catch (e: Exception) { if (g == generation) _state.update { it.copy(error = e.message) } }
         }
     }
 

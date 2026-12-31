@@ -46,6 +46,26 @@ class IdentityTests {
         assertNotEquals(tokenA, sent.single { "b_event" in it.second }.first)
     }
 
+    /** ready() during a logout gives the new identity's session, not an error and never the previous user's token. */
+    @Test fun readyOpensForTheNewIdentityWhenLogoutLandsWhileTheSessionIsOpening() {
+        val e = env()
+        e.api.enqueue("POST /v1/sdk/session", e.api.session().setBodyDelay(400, TimeUnit.MILLISECONDS)) // tok_1, slow
+        var token: String? = null
+        val t = Thread { token = block { e.core.session.ready() } }.also { it.start() }
+        eventually { assertEquals(1, e.api.calls("POST /v1/sdk/session").size) }
+        val before = e.core.identity.anonymousId!!
+        e.core.session.retire() // logout lands while tok_1 is on its way
+        t.join(4000)
+        val opens = e.api.calls("POST /v1/sdk/session")
+        assertEquals(2, opens.size)
+        val after = opens[1].json!!["anonymous_id"]!!.jsonPrimitive.content
+        assertNotEquals(before, after)
+        assertEquals("tok_2", token)
+        assertEquals("tok_2", e.core.session.token)
+        assertNull(e.core.identity.token(before)) // the late response wasn't saved for anyone
+        assertEquals(after, e.core.identity.anonymousId)
+    }
+
     /** deleteUser() erases the user who was current when it was called, whatever identity call comes next. */
     @Test fun deleteUserFollowedByLogoutErasesTheUserWhoAsked() {
         val e = env()

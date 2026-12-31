@@ -84,7 +84,7 @@ internal class SnagCore(
     /** Referrals (`Snag.referrals`); `referrals.installReferrer` is set by the Android layer when the library is present. */
     val referrals = cx.snag.ReferralManager(this, identity)
     /** Feature flags and remote config (`Snag.flag`, `Snag.config`, …): last response cached per app key. */
-    val flags = FlagStore(api, kv, identity.ns, { identity.userId }, { sdkConfig.enabled }, { sessionId },
+    val flags = FlagStore(api, kv, identity.ns, { identity.userId }, { identity.anonymousId }, { sdkConfig.enabled }, { sessionId },
         { name, props -> record(name, props) }, { values -> main { cx.snag.Snag.notifyFlagsChanged(values) } })
 
     /** Levels: attempts, durations and one ending per start (games). */
@@ -306,7 +306,7 @@ internal class SnagCore(
      */
     fun retireIdentity(): String? {
         val old = identity.anonymousId?.let { identity.token(it) } ?: session.token
-        flags.clearForUserChange()
+        flags.beginUserChange() // ended by the caller once the next session is in place
         session.retire()
         levels.reset()
         setUnread(0)
@@ -325,6 +325,7 @@ internal class SnagCore(
         val traitsJson = traits?.takeUnless { it.isEmpty }?.toJson()
         val switching = identity.userId?.let { it != userId } ?: false
         val previousToken = if (switching) retireIdentity() else null
+        if (!switching) flags.invalidateFetches() // a fetch made as the anonymous user must not land after this
         identity.userId = userId
         identity.userHash = userHash
         identity.pendingIdentify = PendingIdentify(userId, traitsJson)
@@ -339,7 +340,8 @@ internal class SnagCore(
                 if (foreground) realtime.start()
                 u
             } finally {
-                scope.launch { flags.refreshQuietly() }
+                if (switching) flags.endUserChange() else flags.invalidateFetches()
+                scope.launch { flags.refreshQuietly() } // a fresh fetch, for the identified user
                 _sessionChanges.tryEmit(Unit)
             }
         }
@@ -365,7 +367,8 @@ internal class SnagCore(
                 queue.flush()
                 Unit
             } finally {
-                scope.launch { flags.refreshQuietly() }
+                flags.endUserChange()
+                scope.launch { flags.refreshQuietly() } // flags for the new anonymous user
                 _sessionChanges.tryEmit(Unit)
             }
         }
@@ -403,11 +406,15 @@ internal class SnagCore(
             }
             retireIdentity()
             anon?.let { a -> identity.retiredIdentities = identity.retiredIdentities.filter { it.anonymousId != a } }
-            lastOpen = System.currentTimeMillis()
-            runCatching { session.open() }
-            identity.pushToken?.let { registerPush(it) }
-            if (foreground) realtime.start()
-            scope.launch { flags.refreshQuietly() }
+            try {
+                lastOpen = System.currentTimeMillis()
+                runCatching { session.open() }
+                identity.pushToken?.let { registerPush(it) }
+                if (foreground) realtime.start()
+            } finally {
+                flags.endUserChange()
+                scope.launch { flags.refreshQuietly() }
+            }
             Unit
         }
     }

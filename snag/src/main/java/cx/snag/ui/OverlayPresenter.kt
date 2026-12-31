@@ -32,6 +32,10 @@ import java.util.concurrent.ConcurrentHashMap
 internal object OverlayPresenter : InAppPresenter {
     /** The message being shown and its once-only finish callback. */
     @Volatile var pending: Pair<SnagInAppMessage, (InAppOutcome) -> Unit>? = null
+    /** The message handed to [present] that is on screen or about to be; cleared by [dismiss]. */
+    @Volatile private var active: SnagInAppMessage? = null
+    /** The overlay on screen, if any. */
+    @Volatile var overlay: java.lang.ref.WeakReference<SnagOverlayActivity>? = null
 
     /** Image format: present once the image has loaded or this long after it started loading, whichever is first. */
     private const val IMAGE_PRELOAD_CAP_MS = 3_000L
@@ -54,10 +58,12 @@ internal object OverlayPresenter : InAppPresenter {
 
     override fun present(message: SnagInAppMessage, finish: (InAppOutcome) -> Unit): Boolean {
         val host = ActivityTracker.current ?: return false
+        active = message
         var done = false
         val once: (InAppOutcome) -> Unit = { outcome ->
             if (!done) {
                 done = true
+                if (active === message) active = null
                 if (pending?.first === message) pending = null
                 finish(outcome)
             }
@@ -74,12 +80,20 @@ internal object OverlayPresenter : InAppPresenter {
                 if (left > 0) withTimeoutOrNull(left) { p.job.await() }
                 // The app may have moved on while we waited.
                 val now = ActivityTracker.current
-                if (now == null) once(InAppOutcome.Dismissed) else showOverlay(now, message, once)
+                if (active !== message) Unit // dismissed while the image loaded (the user changed)
+                else if (now == null) once(InAppOutcome.Dismissed) else showOverlay(now, message, once)
             }
             return true
         }
         showOverlay(host, message, once)
         return true
+    }
+
+    override fun dismiss(message: SnagInAppMessage) {
+        if (active === message) active = null
+        if (pending?.first !== message) return
+        pending = null
+        overlay?.get()?.takeIf { it.message === message }?.close()
     }
 
     private fun showOverlay(host: Activity, message: SnagInAppMessage, finish: (InAppOutcome) -> Unit) {
@@ -108,6 +122,7 @@ internal object OverlayPresenter : InAppPresenter {
 
 class SnagOverlayActivity : ComponentActivity() {
     private var finishCallback: ((InAppOutcome) -> Unit)? = null
+    internal var message: SnagInAppMessage? = null; private set
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val transparent = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT)
@@ -116,6 +131,8 @@ class SnagOverlayActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
         val (message, finish) = OverlayPresenter.pending ?: run { finishQuietly(); return }
         finishCallback = finish
+        this.message = message
+        OverlayPresenter.overlay = java.lang.ref.WeakReference(this)
         if (message.format == SnagInAppMessage.Format.BANNER) {
             // Banner only: a top-anchored, wrap-content window so touches elsewhere reach the app underneath.
             window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT)
@@ -137,6 +154,12 @@ class SnagOverlayActivity : ComponentActivity() {
         finishQuietly()
     }
 
+    /** Closes without an outcome (the message was for a user who has signed out). */
+    internal fun close() {
+        finishCallback = null
+        finishQuietly()
+    }
+
     private fun finishQuietly() {
         finish()
         @Suppress("DEPRECATION") overridePendingTransition(0, 0)
@@ -145,6 +168,7 @@ class SnagOverlayActivity : ComponentActivity() {
     override fun onDestroy() {
         // Closed without a choice (task removed, finished by the system, …) → dismissed. Rotation keeps it pending.
         if (isFinishing) complete(InAppOutcome.Dismissed)
+        if (OverlayPresenter.overlay?.get() === this) OverlayPresenter.overlay = null
         super.onDestroy()
     }
 }

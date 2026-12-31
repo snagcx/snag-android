@@ -12,6 +12,25 @@
   the one who asked in place. It now erases the user who was current when it was called.
 * Fixed: a request that started in the middle of `logout()` or a user switch could pick up the previous user's
   saved session.
+* A request made while `logout()` or a user switch is under way now waits for the new user's session instead of
+  failing.
+* Real-time updates from the previous user's connection are ignored from the moment the user changes, and updates
+  that arrive without the ids they refer to are dropped.
+
+**Feature flags**
+* While the user is changing (`logout()`, `deleteUser()`, `identify()` as someone else), no flags are fetched or
+  applied until the new user's session is in place, and a response that comes back for the previous user is
+  fetched again for the new one, so `refreshFlags` completes with the new user's values rather than none.
+* Values fetched before sign-in are kept after the first `identify()`, across a relaunch too. They used to be
+  dropped on the next launch when the fetch after `identify()` had failed.
+
+**In-app messages**
+* A message on screen when the user signs out or is switched is taken down; it used to stay up for the next user.
+  Custom presenters can do the same by overriding the new `InAppPresenter.dismiss(message)`; the default does
+  nothing.
+
+**Messenger**
+* Older messages that finish loading after a user change are no longer added to the next user's thread.
 
 ## 0.2.8 — 2026-12-30
 
