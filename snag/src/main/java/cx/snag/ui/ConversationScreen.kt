@@ -506,7 +506,7 @@ private fun EmailGate(messenger: MessengerStore) {
 }
 
 /** Photo picker result → JPEG ≤2048 px on the long side, quality 80 (contract §7.4). */
-private fun photoAttachment(context: Context, uri: Uri): DraftAttachment? = try {
+internal fun photoAttachment(context: Context, uri: Uri): DraftAttachment? = try {
     val maxSide = 2048
     val bitmap: Bitmap? = if (Build.VERSION.SDK_INT >= 28) {
         ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->

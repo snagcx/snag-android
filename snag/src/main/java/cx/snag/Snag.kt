@@ -517,6 +517,31 @@ object Snag {
         base.startActivity(i)
     }
 
+    /**
+     * Shows the Feedback screen, where the user can suggest a feature (others vote on it) or report a problem
+     * (private: your team answers in the messenger). It lists the ideas to vote on and the issues you already know
+     * about. Turn feedback on per app in the dashboard: while it is off this logs and shows nothing. The screen opens
+     * after a short fetch, and only once however often it is asked for.
+     */
+    @JvmStatic @JvmOverloads
+    fun presentFeedback(context: Context? = null) {
+        val c = core ?: return Log.e { "Snag isn't configured" }
+        if (feedbackInFront(context)) return
+        c.feedback.present {
+            if (core !== c || feedbackInFront(context)) return@present
+            // Open but under other screens: closed, and a new one opens on top, so there is still only one.
+            SnagActivity.openFeedback?.finish()
+            launch(context.takeUnless { it is Activity && (it.isFinishing || it.isDestroyed) }, SnagActivity.feedback())
+        }
+    }
+
+    /** Feedback is already what the user is looking at: on its own, or inside the open messenger. */
+    private fun feedbackInFront(context: Context?): Boolean {
+        val base = context ?: ActivityTracker.current
+        return listOfNotNull(SnagActivity.openFeedback, SnagActivity.openMessenger?.takeIf { it.showsFeedback })
+            .any { it.isInFront || base === it }
+    }
+
     // --- in-app messages --------------------------------------------------------------------------------------
 
     @JvmStatic var inAppMessagesPaused: Boolean = false

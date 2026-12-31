@@ -1,3 +1,17 @@
+## 0.2.14 — 2026-12-31
+
+**Feedback**
+* New: `Snag.presentFeedback(activity)` shows one screen where a user can suggest a feature or report a problem.
+  Ideas are public once your team approves them, and other users vote on them; the screen has search and the
+  filters Top, New, Planned, In progress, Shipped and My votes. While typing a new idea the user is shown existing
+  ones that look the same, to vote for instead.
+* A problem report is private: it becomes a conversation your team answers in the messenger. The user can add a
+  screenshot, and the app version, OS and device model are sent with it.
+* Issues your team already knows about are listed with their status, and users can tap "I have this too".
+* The messenger home gets a "Feedback" entry.
+* Feedback is off until you turn it on for the app in the dashboard. While it is off the entry is hidden and
+  `presentFeedback` only logs.
+
 ## 0.2.13 — 2026-12-31
 
 **Messenger**

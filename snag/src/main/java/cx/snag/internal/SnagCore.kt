@@ -83,6 +83,8 @@ internal class SnagCore(
     val attribution = AttributionReporter(api, kv, identity.ns) { analyticsOn }
     /** Referrals (`Snag.referrals`); `referrals.installReferrer` is set by the Android layer when the library is present. */
     val referrals = cx.snag.ReferralManager(this, identity)
+    /** In-app feedback (`Snag.presentFeedback`): the board, ideas, votes and problem reports. */
+    val feedback = cx.snag.FeedbackManager(this) { deviceInfo(null) }
     /** Feature flags and remote config (`Snag.flag`, `Snag.config`, …): last response cached per app key. */
     val flags = FlagStore(api, kv, identity.ns, { identity.userId }, { identity.anonymousId }, { sdkConfig.enabled }, { sessionId },
         { name, props -> record(name, props) }, { values -> main { cx.snag.Snag.notifyFlagsChanged(values) } })

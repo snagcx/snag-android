@@ -53,6 +53,8 @@ import cx.snag.SnagConversation
 internal fun MessengerHome(nav: SnagNavigator, screen: Screen.Home, store: MessengerStore, onClose: () -> Unit) {
     val state by store.state.collectAsState()
     val primary = LocalSnagPrimary.current
+    // Asked once, when the messenger home first shows, and remembered by the SDK: nothing is fetched at SDK start.
+    LaunchedEffect(screen) { Snag.core?.let { screen.feedback = it.feedback.isEnabled() } }
     SnagScaffold(nav, onClose, title = { Text(state.settings.teamName ?: "Support", fontWeight = FontWeight.SemiBold) }) { padding ->
         PullToRefreshBox(
             isRefreshing = state.isLoading && state.conversations.isNotEmpty(),
@@ -84,6 +86,21 @@ internal fun MessengerHome(nav: SnagNavigator, screen: Screen.Home, store: Messe
                     Spacer(Modifier.size(20.dp))
                 }
                 item { HelpPreview(nav, screen); Spacer(Modifier.size(20.dp)) }
+                if (screen.feedback) item {
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(cardColor)
+                            .clickable(role = Role.Button) { nav.push(Screen.Feedback()) }
+                            .testTag("snag.messenger.feedback").padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Feedback", fontWeight = FontWeight.SemiBold)
+                            Text("Suggest a feature or report a problem", style = MaterialTheme.typography.bodySmall, color = mutedColor)
+                        }
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = mutedColor)
+                    }
+                    Spacer(Modifier.size(20.dp))
+                }
                 if (state.conversations.isNotEmpty()) {
                     item {
                         Text("Your conversations", style = MaterialTheme.typography.titleSmall, color = mutedColor,

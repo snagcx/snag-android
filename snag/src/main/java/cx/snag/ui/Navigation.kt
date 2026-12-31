@@ -40,6 +40,8 @@ internal sealed class Screen {
 
     class Home : Screen() {
         var popular by mutableStateOf<List<SnagArticleSummary>?>(null)
+        /** The app has feedback on: the home shows its "Feedback" entry. */
+        var feedback by mutableStateOf(false)
     }
     class Conversation(val id: String?) : Screen() {
         var store: ConversationStore? = null
@@ -57,6 +59,10 @@ internal sealed class Screen {
     }
     class Collection(val collection: SnagHelpCollection) : Screen() {
         var articles by mutableStateOf<List<SnagArticleSummary>?>(null)
+    }
+    /** Feedback opened from the messenger home. */
+    class Feedback : Screen() {
+        var model: FeedbackModel? = null
     }
     class Article(val id: String) : Screen() {
         var article by mutableStateOf<SnagArticle?>(null)
@@ -80,13 +86,14 @@ internal class SnagNavigator(initial: List<Screen>) {
         if (!canPop) return false
         val popped = stack.removeAt(stack.lastIndex)
         (popped as? Screen.Conversation)?.store?.close()
+        (popped as? Screen.Feedback)?.model?.close()
         onPopped?.invoke(popped.key)
         return true
     }
 
     /** Release every store (the screens are gone for good). */
     fun closeAll() {
-        stack.forEach { (it as? Screen.Conversation)?.store?.close() }
+        stack.forEach { (it as? Screen.Conversation)?.store?.close(); (it as? Screen.Feedback)?.model?.close() }
         messenger?.close()
     }
 
@@ -162,6 +169,10 @@ internal fun SnagNavHost(nav: SnagNavigator, onClose: () -> Unit, controlSystemB
                 is Screen.HelpHome -> HelpHomeScreen(nav, top, onClose)
                 is Screen.Collection -> CollectionScreen(nav, top, onClose)
                 is Screen.Article -> ArticleScreen(nav, top, onClose)
+                is Screen.Feedback -> {
+                    val model = remember(top) { top.model ?: cx.snag.Snag.core?.let { FeedbackModel(it) }?.also { top.model = it } }
+                    if (model != null) FeedbackScreen(model, onClose, onBack = { if (!nav.pop()) onClose() })
+                }
             }
         }
     }

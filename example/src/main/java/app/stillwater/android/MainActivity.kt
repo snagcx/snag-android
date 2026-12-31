@@ -69,6 +69,7 @@ private fun Home() {
         OutlinedButton({ Snag.presentHelpCenter() }, Modifier.fillMaxWidth().testTag("example.help")) { Text("Help center") }
         OutlinedButton({ Snag.track("session_completed", mapOf("minutes" to 10)) }, Modifier.fillMaxWidth().testTag("example.track")) { Text("Complete a session") }
         OutlinedButton({ Snag.referrals.presentSheet() }, Modifier.fillMaxWidth().testTag("example.referrals")) { Text("Invite friends") }
+        OutlinedButton({ Snag.presentFeedback() }, Modifier.fillMaxWidth().testTag("example.feedback")) { Text("Feedback") }
         OutlinedButton({ Snag.presentCancelFlow { r -> status = "Cancel flow: $r" } }, Modifier.fillMaxWidth().testTag("example.cancel")) { Text("Cancel subscription") }
         OutlinedButton({ Snag.logout() }, Modifier.fillMaxWidth().testTag("example.logout")) { Text("Log out") }
     }

@@ -25,7 +25,7 @@ dependencyResolutionManagement {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("cx.snag:snag-android:0.2.13")
+    implementation("cx.snag:snag-android:0.2.14")
 }
 ```
 
@@ -96,6 +96,17 @@ Snag.referrals.redeem(reward, activity)                // offer code → Play re
 Play Store installs from an invite link carry the code in the Play Install Referrer. Add
 `com.android.installreferrer:installreferrer:2.2` to your app and Snag claims it once, on the first launch after
 install. Without the library this is skipped. In-app message buttons linking to `snag://referrals` open the sheet.
+
+### Feedback
+
+One screen where users suggest features (and vote on each other's) or report a problem, which reaches you as a
+private conversation. Turn it on per app in the dashboard; while it is off the call only logs.
+
+```kotlin
+Snag.presentFeedback(activity)
+```
+
+The messenger home also shows a "Feedback" entry while it is on.
 
 ### Subscriptions from Google Play
 
@@ -241,7 +252,7 @@ to ad networks never get the `AD_ID` permission or the Play services dependency.
 
 ```kotlin
 // app/build.gradle.kts (same version as cx.snag:snag-android)
-implementation("cx.snag:snag-ads:0.2.13")
+implementation("cx.snag:snag-ads:0.2.14")
 
 // Application.onCreate, after Snag.configure
 SnagAds.enable(this)

@@ -19,7 +19,7 @@ import cx.snag.Snag
 import cx.snag.SnagCancelFlowResult
 import cx.snag.internal.Log
 
-/** Hosts the SDK's full-screen UI: messenger, help center, article, cancel flow, referral sheet. */
+/** Hosts the SDK's full-screen UI: messenger, help center, article, cancel flow, referral sheet, feedback. */
 class SnagActivity : ComponentActivity() {
     companion object {
         internal const val ROUTE = "cx.snag.route"
@@ -34,10 +34,15 @@ class SnagActivity : ComponentActivity() {
         internal fun article(id: String): Intent.() -> Unit = { putExtra(ROUTE, "article"); putExtra(ARTICLE, id) }
         internal fun cancelFlow(): Intent.() -> Unit = { putExtra(ROUTE, "cancel") }
         internal fun referrals(): Intent.() -> Unit = { putExtra(ROUTE, "referrals") }
+        internal fun feedback(): Intent.() -> Unit = { putExtra(ROUTE, "feedback") }
 
         @Volatile private var messengerRef: java.lang.ref.WeakReference<SnagActivity>? = null
         /** The messenger on screen or under another screen, if there is one: there is never a second one. */
         internal val openMessenger: SnagActivity? get() = messengerRef?.get()?.takeUnless { it.isFinishing || it.isDestroyed }
+
+        @Volatile private var feedbackRef: java.lang.ref.WeakReference<SnagActivity>? = null
+        /** The Feedback screen on screen or under another screen, if there is one: there is never a second one. */
+        internal val openFeedback: SnagActivity? get() = feedbackRef?.get()?.takeUnless { it.isFinishing || it.isDestroyed }
 
         /** Set by Snag.presentCancelFlow; called once with the outcome. */
         @Volatile internal var cancelCompletion: ((SnagCancelFlowResult) -> Unit)? = null
@@ -49,7 +54,8 @@ class SnagActivity : ComponentActivity() {
         var cancel: CancelFlowModel? = null
         var cancelDone = false
         var referrals: ReferralModel? = null
-        override fun onCleared() { cancel?.close(); nav?.closeAll(); referrals?.close() }
+        var feedback: FeedbackModel? = null
+        override fun onCleared() { cancel?.close(); nav?.closeAll(); referrals?.close(); feedback?.close() }
     }
 
     private val model: Model by viewModels()
@@ -59,6 +65,9 @@ class SnagActivity : ComponentActivity() {
 
     /** Shows a conversation (or a new one) in this messenger. Any thread. */
     internal fun show(conversationId: String?, startNew: Boolean) = runOnUiThread { model.nav?.open(conversationId, startNew) }
+
+    /** Feedback is what this activity shows now (its own screen, or opened from the messenger home). */
+    internal val showsFeedback: Boolean get() = route == "feedback" || model.nav?.top is Screen.Feedback
 
     override fun onResume() { super.onResume(); isInFront = true }
     override fun onPause() { isInFront = false; super.onPause() }
@@ -119,6 +128,15 @@ class SnagActivity : ComponentActivity() {
             }
             return
         }
+        if (route == "feedback") {
+            // The board Snag.presentFeedback just fetched, so the screen opens with its content.
+            val feedback = model.feedback ?: FeedbackModel(core, core.feedback.takeFetched(core.session.generation)).also { model.feedback = it }
+            feedbackRef = java.lang.ref.WeakReference(this)
+            setContent {
+                SnagThemed(core.session.settings, controlSystemBars = true) { FeedbackScreen(feedback, onClose = ::finish) }
+            }
+            return
+        }
         val nav = model.nav ?: when (route) {
             "help" -> SnagNavigator.help()
             "article" -> SnagNavigator.article(intent.getStringExtra(ARTICLE) ?: "")
@@ -142,6 +160,7 @@ class SnagActivity : ComponentActivity() {
     override fun onDestroy() {
         if (isFinishing && route == "cancel") completeCancel(SnagCancelFlowResult.DISMISSED)
         if (messengerRef?.get() === this) messengerRef = null
+        if (feedbackRef?.get() === this) feedbackRef = null
         super.onDestroy()
     }
 }
