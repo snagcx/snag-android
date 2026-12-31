@@ -44,6 +44,8 @@ internal sealed class Screen {
     class Conversation(val id: String?) : Screen() {
         var store: ConversationStore? = null
         var loaded = false
+        /** The thread this screen shows now: a new conversation gets its id with the first message. */
+        val currentId: String? get() = store?.state?.value?.conversationId ?: id
     }
     class HelpHome : Screen() {
         var collections by mutableStateOf<List<SnagHelpCollection>>(emptyList())
@@ -86,6 +88,23 @@ internal class SnagNavigator(initial: List<Screen>) {
     fun closeAll() {
         stack.forEach { (it as? Screen.Conversation)?.store?.close() }
         messenger?.close()
+    }
+
+    /**
+     * Go to a conversation (or a new one) from wherever the messenger is now: a reply notification tapped, or the
+     * messenger asked for again, while it is already open. Nothing is added when that thread is already on top.
+     */
+    fun open(conversationId: String?, startNew: Boolean) {
+        if (stack.none { it is Screen.Home }) return // a help center on its own has no conversations
+        val top = top
+        when {
+            conversationId != null -> {
+                if ((top as? Screen.Conversation)?.currentId == conversationId) return
+                val at = stack.indexOfLast { (it as? Screen.Conversation)?.currentId == conversationId }
+                if (at >= 0) { while (stack.lastIndex > at) pop() } else push(Screen.Conversation(conversationId))
+            }
+            startNew -> if (!(top is Screen.Conversation && top.currentId == null)) push(Screen.Conversation(null))
+        }
     }
 
     fun conversationStore(screen: Screen.Conversation): ConversationStore? =

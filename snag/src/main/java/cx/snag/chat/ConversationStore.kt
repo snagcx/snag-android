@@ -88,6 +88,7 @@ class ConversationStore internal constructor(private val core: SnagCore, convers
 
     /** Stop listening for updates (call when the thread's screen goes away). */
     fun close() {
+        if (core.visibleConversation === this) core.visibleConversation = null
         stopTyping()
         sessionListener?.cancel()
         listener?.cancel()
@@ -133,6 +134,7 @@ class ConversationStore internal constructor(private val core: SnagCore, convers
 
     fun setVisible(isVisible: Boolean) {
         visible = isVisible
+        if (isVisible) core.visibleConversation = this else if (core.visibleConversation === this) core.visibleConversation = null
         if (isVisible) markRead() else stopTyping()
     }
 

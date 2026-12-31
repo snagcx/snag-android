@@ -112,6 +112,64 @@ class EngagementTests {
         assertTrue(env.api.calls("POST /v1/sdk/inapp/b/events").isEmpty())
     }
 
+    /** With no screen to show it on, a message is neither reported nor lost: it is shown on the next screen. */
+    @Test fun aMessageWithNoScreenToShowOnWaitsForTheNextOne() {
+        var screen = false
+        env.core.inApp.presenter = InAppPresenter { m, finish -> if (screen) { shown += m to finish; true } else false }
+        block { env.core.openSession() }
+        env.core.inApp.receive(listOf(
+            parse("""{"id":"a","format":"modal","content":{"title":"A"}}"""),
+            parse("""{"id":"b","format":"modal","content":{"title":"B"}}"""),
+        ))
+        Thread.sleep(300)
+        assertTrue(shown.isEmpty())
+        assertNull(env.core.inApp.current)
+        assertTrue(env.api.calls("POST /v1/sdk/inapp/a/events").isEmpty())
+        // The same message arriving again (the next fetch) is not queued twice.
+        env.core.inApp.receive(listOf(parse("""{"id":"a","format":"modal","content":{"title":"A"}}""")))
+        screen = true
+        env.core.inApp.showNext() // what a screen coming to the front does
+        eventually { assertEquals(1, shown.size) }
+        assertEquals("a", shown[0].first.id) // still first in line
+        eventually { assertEquals(1, env.api.calls("POST /v1/sdk/inapp/a/events").size) }
+        shown[0].second(InAppOutcome.Dismissed)
+        eventually { assertEquals(2, shown.size) }
+        assertEquals("b", shown[1].first.id)
+        shown[1].second(InAppOutcome.Dismissed)
+        eventually { assertEquals(2, env.api.calls("POST /v1/sdk/inapp/b/events").size) }
+        Thread.sleep(200)
+        assertEquals(2, shown.size)
+        assertEquals(2, env.api.calls("POST /v1/sdk/inapp/a/events").size) // shown, dismissed: once each
+    }
+
+    /** A waiting message belongs to the user it arrived for. */
+    @Test fun aWaitingMessageIsDroppedWhenTheUserChanges() {
+        var screen = false
+        env.core.inApp.presenter = InAppPresenter { m, finish -> if (screen) { shown += m to finish; true } else false }
+        block { env.core.openSession() }
+        env.core.inApp.receive(listOf(parse("""{"id":"a","format":"modal","content":{"title":"A"}}""")))
+        Thread.sleep(200)
+        env.core.retireIdentity()
+        screen = true
+        env.core.inApp.showNext()
+        Thread.sleep(300)
+        assertTrue(shown.isEmpty())
+        assertTrue(env.api.calls("POST /v1/sdk/inapp/a/events").isEmpty())
+    }
+
+    /** A presenter that throws doesn't stop the line or crash the app. */
+    @Test fun aPresenterThatFailsOnOneMessageStillShowsTheNext() {
+        env.core.inApp.presenter = InAppPresenter { m, finish -> if (m.id == "a") throw IllegalStateException("boom"); shown += m to finish; true }
+        block { env.core.openSession() }
+        env.core.inApp.receive(listOf(
+            parse("""{"id":"a","format":"modal","content":{"title":"A"}}"""),
+            parse("""{"id":"b","format":"modal","content":{"title":"B"}}"""),
+        ))
+        eventually { assertEquals(1, shown.size) }
+        assertEquals("b", shown[0].first.id)
+        assertTrue(env.api.calls("POST /v1/sdk/inapp/a/events").isEmpty())
+    }
+
     @Test fun imageMessageIsPrefetchedOnArrivalAndReportsLikeModal() {
         val prefetched = CopyOnWriteArrayList<String>()
         env.core.inApp.presenter = object : InAppPresenter {

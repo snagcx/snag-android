@@ -1,3 +1,20 @@
+## Unreleased
+
+**Messenger**
+* One messenger at a time. `Snag.presentMessenger` called while the messenger is open (a reply notification tapped,
+  a second tap on your help button) goes to the conversation inside the open one instead of stacking another on top.
+  The help center, an article and the referral screen also open once when asked for twice in a row.
+
+**In-app messages**
+* A message that arrives while no screen is showing (the app is in the background or between screens) is kept and
+  shown on the next screen. It used to be reported as shown and dismissed without anyone seeing it.
+* A custom `InAppPresenter` that throws no longer stops the messages behind it.
+
+**Notifications**
+* `Snag.handleRemoteMessage` shows the push's picture (`imageUrl`, https only) as a big-picture notification.
+* A reply to the conversation that is on screen is no longer also shown as a notification; the thread is refreshed.
+* Showing a notification can no longer throw into your messaging service.
+
 ## 0.2.12 — 2026-12-31
 
 **Stability**

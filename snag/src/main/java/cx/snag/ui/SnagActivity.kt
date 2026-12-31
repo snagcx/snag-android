@@ -35,6 +35,10 @@ class SnagActivity : ComponentActivity() {
         internal fun cancelFlow(): Intent.() -> Unit = { putExtra(ROUTE, "cancel") }
         internal fun referrals(): Intent.() -> Unit = { putExtra(ROUTE, "referrals") }
 
+        @Volatile private var messengerRef: java.lang.ref.WeakReference<SnagActivity>? = null
+        /** The messenger on screen or under another screen, if there is one: a second one is never stacked on it. */
+        internal val openMessenger: SnagActivity? get() = messengerRef?.get()?.takeUnless { it.isFinishing || it.isDestroyed }
+
         /** Set by Snag.presentCancelFlow; called once with the outcome. */
         @Volatile internal var cancelCompletion: ((SnagCancelFlowResult) -> Unit)? = null
     }
@@ -50,6 +54,29 @@ class SnagActivity : ComponentActivity() {
 
     private val model: Model by viewModels()
     private val route: String get() = intent.getStringExtra(ROUTE) ?: "messenger"
+    /** In front and taking input. */
+    @Volatile internal var isInFront = false; private set
+
+    /** Shows a conversation (or a new one) in this messenger. Any thread. */
+    internal fun show(conversationId: String?, startNew: Boolean) = runOnUiThread { model.nav?.open(conversationId, startNew) }
+
+    override fun onResume() { super.onResume(); isInFront = true }
+    override fun onPause() { isInFront = false; super.onPause() }
+
+    /** Asked for again while already on top (two quick taps, or brought back to the front). */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val wanted = intent.getStringExtra(ROUTE) ?: "messenger"
+        when {
+            // Another Snag screen: it gets its own activity, as before.
+            wanted != route -> startActivity(Intent(this, SnagActivity::class.java).apply { intent.extras?.let { putExtras(it) } })
+            wanted == "messenger" -> model.nav?.open(intent.getStringExtra(CONVERSATION), intent.getBooleanExtra(START_NEW, false))
+            wanted == "article" -> intent.getStringExtra(ARTICLE)?.let { id ->
+                val nav = model.nav ?: return
+                if ((nav.top as? Screen.Article)?.id != id) nav.push(Screen.Article(id))
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -97,6 +124,7 @@ class SnagActivity : ComponentActivity() {
             "article" -> SnagNavigator.article(intent.getStringExtra(ARTICLE) ?: "")
             else -> SnagNavigator.messenger(intent.getStringExtra(CONVERSATION), intent.getBooleanExtra(START_NEW, false))
         }.also { model.nav = it }
+        if (route == "messenger") messengerRef = java.lang.ref.WeakReference(this)
         setContent { SnagNavHost(nav, onClose = ::finish, controlSystemBars = true) }
     }
 
@@ -113,6 +141,7 @@ class SnagActivity : ComponentActivity() {
 
     override fun onDestroy() {
         if (isFinishing && route == "cancel") completeCancel(SnagCancelFlowResult.DISMISSED)
+        if (messengerRef?.get() === this) messengerRef = null
         super.onDestroy()
     }
 }

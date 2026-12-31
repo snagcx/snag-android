@@ -71,6 +71,8 @@ object Snag {
         c.inApp.presenter = OverlayPresenter
         if (PlayBilling.available) c.purchases.source = PlayPurchaseSource(ctx)
         core = c
+        // A message that arrived with no screen to show it on is shown on the next one.
+        ActivityTracker.onResumed = { core?.inApp?.showNext() }
         (ctx as? Application)?.let { ActivityTracker.install(it) }
         (context as? Activity)?.let { ActivityTracker.seed(it) }
         // On screen when configured from an activity (always the case for React Native and Flutter) or once any
@@ -446,8 +448,11 @@ object Snag {
      */
     @JvmStatic @JvmOverloads
     fun handleRemoteMessage(context: Context, data: Map<String, String>, title: String?, body: String?, imageUrl: String? = null): Boolean {
-        if (!isSnagNotification(data)) return false
-        SnagNotifications.show(context, data["snag"]!!, title, body, imageUrl)
+        val raw = data["snag"] ?: return false
+        // A reply to the conversation that is on screen right now appears in the thread; no banner on top of it.
+        val n = SnagNotifications.parse(raw)
+        if (n != null && core?.showsInOpenConversation(n) == true) return true
+        SnagNotifications.show(context, raw, title, body, imageUrl)
         return true
     }
 
@@ -486,8 +491,13 @@ object Snag {
     @JvmStatic var theme: SnagTheme = SnagTheme()
 
     @JvmStatic @JvmOverloads
-    fun presentMessenger(context: Context? = null, conversationId: String? = null, startNewConversation: Boolean = false) =
-        launch(context, SnagActivity.messenger(conversationId, startNewConversation))
+    fun presentMessenger(context: Context? = null, conversationId: String? = null, startNewConversation: Boolean = false) {
+        // One messenger at a time: when it is already open, go to the conversation inside it.
+        val open = SnagActivity.openMessenger
+        val base = context ?: ActivityTracker.current
+        if (open != null && (open.isInFront || base === open)) { open.show(conversationId, startNewConversation); return }
+        launch(context, SnagActivity.messenger(conversationId, startNewConversation), bringForward = open != null)
+    }
 
     @JvmStatic @JvmOverloads
     fun presentHelpCenter(context: Context? = null) = launch(context, SnagActivity.help())
@@ -495,9 +505,15 @@ object Snag {
     @JvmStatic @JvmOverloads
     fun presentArticle(id: String, context: Context? = null) = launch(context, SnagActivity.article(id))
 
-    private fun launch(context: Context?, route: Intent.() -> Unit) {
+    /**
+     * [single]: asked for twice in a row (a double tap), the screen opens once. [bringForward]: that screen exists
+     * under another one, so it is moved to the front instead of opened again.
+     */
+    private fun launch(context: Context?, route: Intent.() -> Unit, single: Boolean = true, bringForward: Boolean = false) {
         val base = context ?: ActivityTracker.current ?: app ?: return Log.e { "Snag isn't configured" }
         val i = Intent(base, SnagActivity::class.java).apply(route)
+        if (single) i.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        if (bringForward) i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
         if (base !is Activity) i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         base.startActivity(i)
     }
@@ -528,7 +544,7 @@ object Snag {
     fun presentCancelFlow(context: Context? = null, completion: ((SnagCancelFlowResult) -> Unit)? = null) {
         if (core == null) { completion?.invoke(SnagCancelFlowResult.DISMISSED); return }
         SnagActivity.cancelCompletion = completion
-        launch(context, SnagActivity.cancelFlow())
+        launch(context, SnagActivity.cancelFlow(), single = false)
     }
 
     /**

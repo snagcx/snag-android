@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -92,6 +93,30 @@ class ChatTests {
         }
         env.core.realtime.inject(SnagRealtimeEvent.ConversationRead("conv_1", null))
         eventually { assertNotNull(store.state.value.readByAgentAt) }
+    }
+
+    private fun push(json: String) = SnagNotification.from(SnagJson.parseToJsonElement(json) as JsonObject)
+
+    /** A reply to the thread on screen isn't also shown as a notification; the thread is loaded again instead. */
+    @Test fun aReplyToTheConversationOnScreenIsNotShownAsANotification() {
+        block { env.core.openSession() }
+        val reply = push("""{"type":"reply","conversation_id":"conv_1","message_id":"msg_2"}""")
+        assertFalse(env.core.showsInOpenConversation(reply)) // nothing open
+        val store = ConversationStore(env.core, "conv_1")
+        store.setVisible(true)
+        val before = env.api.calls("GET /v1/sdk/conversations/conv_1/messages").size
+        assertTrue(env.core.showsInOpenConversation(reply))
+        eventually { assertEquals(before + 1, env.api.calls("GET /v1/sdk/conversations/conv_1/messages").size) }
+        // Another conversation's reply, and a campaign push, are shown as usual.
+        assertFalse(env.core.showsInOpenConversation(push("""{"type":"reply","conversation_id":"conv_2"}""")))
+        assertFalse(env.core.showsInOpenConversation(push("""{"type":"broadcast","conversation_id":"conv_1"}""")))
+        assertFalse(env.core.showsInOpenConversation(push("""{"type":"reply"}""")))
+        // Covered by another screen, or closed: shown again.
+        store.setVisible(false)
+        assertFalse(env.core.showsInOpenConversation(reply))
+        store.setVisible(true)
+        store.close()
+        assertFalse(env.core.showsInOpenConversation(reply))
     }
 
     @Test fun attachmentUploadsMultipartThenSendsId() {

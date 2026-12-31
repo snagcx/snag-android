@@ -91,13 +91,26 @@ internal class InAppCoordinator(private val core: SnagCore) {
             if (Snag.shouldShowInAppMessage?.invoke(m) == false) { seen -= m.id; continue }
             current = m
             val token = ++presentation
-            report(m, "shown")
             var done = false
             val finish = { outcome: InAppOutcome ->
                 core.main { if (!done && token == presentation) { done = true; finished(m, outcome, token) } }
             }
-            val ok = p.present(m) { outcome -> finish(outcome) }
-            if (!ok && !done && token == presentation) { done = true; finished(m, InAppOutcome.Dismissed, token) }
+            val ok = try { p.present(m) { outcome -> finish(outcome) } } catch (e: Exception) {
+                // A presenter that fails on this message would fail on it again: drop it and go on to the next.
+                Log.w { "Couldn't show in-app ${m.id}: ${e.message}" }
+                if (token == presentation) { done = true; current = null; continue }
+                return@main
+            }
+            if (token != presentation) return@main // the user changed while it was being put up
+            if (!ok) {
+                // No screen to show it on (the app is in the background, or between screens). Nobody saw it, so it
+                // isn't reported: it waits at the front of the line for the next screen ([showNext] is called then).
+                done = true
+                current = null
+                queue.addFirst(m)
+                return@main
+            }
+            report(m, "shown")
             return@main
         }
     }

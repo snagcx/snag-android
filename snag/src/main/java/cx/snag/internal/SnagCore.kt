@@ -710,6 +710,21 @@ internal class SnagCore(
      * the system showed in the background, a payload handed over by the app) may have been made up by another app
      * on the device, so its link is routed with care: see [openNotificationLink].
      */
+    /** The conversation thread on screen right now (set while its screen is resumed). */
+    @Volatile var visibleConversation: cx.snag.ConversationStore? = null
+
+    /**
+     * True when [n] is a reply to the conversation the user is looking at. The thread is loaded again, so the reply
+     * is there even if the realtime connection missed it.
+     */
+    fun showsInOpenConversation(n: SnagNotification): Boolean {
+        if (n.kind != SnagNotification.Kind.REPLY || n.conversationId == null) return false
+        val open = visibleConversation ?: return false
+        if (open.state.value.conversationId != n.conversationId) return false
+        open.load()
+        return true
+    }
+
     fun handleNotification(n: SnagNotification, trusted: Boolean = false) {
         // A delivery is tapped once. Wrappers pick the tap up from the launch intent, and the app's push library may
         // hand the same one over again.
