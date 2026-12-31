@@ -1,4 +1,4 @@
-## Unreleased
+## 0.2.10 — 2026-12-31
 
 **Push**
 * A notification tap reaches the app as a plain intent extra, which another app on the device can also send. Taps
@@ -75,6 +75,9 @@
 * `Snag.syncPurchases(restore = true)` now fails when the purchases couldn't be read or some couldn't be reported
   (it used to always succeed), so a "Restore purchases" button can say so. Without Play Billing in the app it
   fails with `billing_unavailable`. `Snag.syncPurchases()` is unchanged.
+
+**Ads**
+* `snag-ads` 0.2.10: no changes.
 
 ## 0.2.8 — 2026-12-30
 
